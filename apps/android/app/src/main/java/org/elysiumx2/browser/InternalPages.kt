@@ -381,13 +381,28 @@ object InternalPages {
             val inspection = WrapRuntime.inspection(session.host, session)
             "<div class='card'><h3>${escape(session.host)} · ${escape(inspection.lock.uppercase())}</h3>" +
                 "<p>${escape(inspection.title)}</p>" +
-                "<p>Tier 1: ${escape(inspection.algSuite ?: "n/a")} · Tier 2: ${escape(inspection.dnsQuorum ?: "n/a")}</p>" +
-                "<p>Tier 3: ${escape(inspection.ipfsLock ?: "Not Enabled")} · ${escape(inspection.ipfsCid ?: "n/a")} · epoch ${escape(inspection.ipfsEpoch?.toString() ?: "n/a")}</p>" +
-                "<p>Active K_sess suite: ${escape(inspection.suite ?: "none")} · Sealed cookies: ${session.cookies.size}</p></div>"
+                pqcStatusLines(inspection, session.cookies.size) +
+                "</div>"
         }
         return "<div class='card'><p>Dynamic keyring fingerprint: <strong>${escape(PqcRuntime.keyring.fingerprint)}</strong></p>" +
             "<p class='muted'>ML-DSA-65 · ML-KEM-768 · active K_sess suite follows the bound origin.</p></div>" +
             (rows.ifBlank { "<div class='card'><p class='muted'>No HTTPS origin bound yet.</p></div>" })
+    }
+
+    /**
+     * elysium://pqc card status lines. Maroon (non-Certbot) origins run only the local
+     * unidirectional browser-side overlay, so the server-side Certbot tier fields would all
+     * read n/a; show plain Browser Overlay / Server Certbot status instead. Certbot-enabled
+     * origins (Green, Amber, Red) keep the full Tier 1/2/3, K_sess suite and sealed cookie detail.
+     */
+    internal fun pqcStatusLines(inspection: org.elysiumx2.browser.pqc.LockInspection, sealedCookies: Int): String {
+        if (inspection.lock == "maroon" && inspection.mode == "UNIDIRECTIONAL") {
+            return "<p>Browser Overlay: Active (TLS leaf-bound · Unidirectional PQC · $sealedCookies sealed cookies)</p>" +
+                "<p>Server Certbot: Not installed on this site (standard HTTPS)</p>"
+        }
+        return "<p>Tier 1: ${escape(inspection.algSuite ?: "n/a")} · Tier 2: ${escape(inspection.dnsQuorum ?: "n/a")}</p>" +
+            "<p>Tier 3: ${escape(inspection.ipfsLock ?: "Not Enabled")} · ${escape(inspection.ipfsCid ?: "n/a")} · epoch ${escape(inspection.ipfsEpoch?.toString() ?: "n/a")}</p>" +
+            "<p>Active K_sess suite: ${escape(inspection.suite ?: "none")} · Sealed cookies: $sealedCookies</p>"
     }
 
     private fun cookieBody(): String {
