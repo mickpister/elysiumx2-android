@@ -93,9 +93,14 @@ class DnisDistributedAddressTest {
         val tamperedBhc = b.copy(bhcId = b.bhcId + "x")
         assertFalse(DnisIdentity.verifyBrowserHandshakeCert(tamperedBhc, nowMs = b.issuedAt + 1000).valid)
 
-        // Offline (no rollup attached): Genesis-rooted epoch-1 proof verifies -> green.
+        // Reference parity: no rollup attached -> Amber "pending epoch sync" (exact elysiumx2-dnis-container behavior).
         val offline = DnisZkTls.verifyHighLevelZkTlsCert(c, "https://" + c.distributedId, null, nowMs = c.notBefore + 1000)
-        assertEquals(offline.reason, "green", offline.lockState)
+        assertEquals("amber", offline.lockState)
+        assertEquals("No local rollup engine attached (pending epoch sync)", offline.reason)
+        assertFalse(offline.checks.zkRollupSettled)
+        assertEquals("amber", v.getJSONObject("verifyNoRollup").getString("lockState"))
+        assertEquals(v.getJSONObject("verifyNoRollup").getString("reason"), offline.reason)
+        assertEquals(v.getJSONObject("verifyWithRollup").getString("lockState"), "green")
         assertTrue(offline.checks.genesisRootValid)
 
         // Wrong distributed ID -> red
@@ -133,7 +138,9 @@ class DnisDistributedAddressTest {
         assertTrue(rollup.verifyZkAcceptanceProof(zk).valid)
         val (cert, _) = DnisZkTls.mintHighLevelZkTlsCert(ceremony.ceremony.distributedId, ceremony.ceremony.icFingerprintHex, ceremony.containerKeyPair, zk)
         assertEquals("green", DnisZkTls.verifyHighLevelZkTlsCert(cert, "dnis://" + cert.distributedId, rollup).lockState)
-        assertEquals("green", DnisZkTls.verifyHighLevelZkTlsCert(cert, cert.distributedId, null).lockState)
+        val noRollup = DnisZkTls.verifyHighLevelZkTlsCert(cert, cert.distributedId, null)
+        assertEquals("amber", noRollup.lockState)
+        assertEquals("No local rollup engine attached (pending epoch sync)", noRollup.reason)
         // Fresh rollup that has not settled the epoch -> amber (pending), not red.
         assertEquals("amber", DnisZkTls.verifyHighLevelZkTlsCert(cert, cert.distributedId, EpochRollupEngine()).lockState)
         // Proof tamper with attached rollup -> red

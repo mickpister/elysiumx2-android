@@ -338,10 +338,6 @@ object DnisZkTls {
             zkSettled = check.valid
             rollupReason = check.reason
             if (!check.valid && !check.reason.contains("not settled")) rollupHardFailure = true
-        } else if (genesisRootValid && icPinValid && offlineGenesisRootedProof(cert.zkAcceptanceProof, canonicalGenesis.merkleGenesisRootHex)) {
-            // Zero persistent nodes: epoch-1 single-leaf settlement is fully determined by Leaf 0 = MERKLE_GENESIS_ROOT.
-            zkSettled = true
-            rollupReason = "Offline Genesis-rooted ZK acceptance proof verified (zero persistent nodes)"
         }
 
         val checks = PadlockChecks(ecdsaOk, hybridOk, dualMatchValid, icPinValid, timeOk, zkSettled, genesisRootValid)
@@ -366,32 +362,5 @@ object DnisZkTls {
             "green", "ElysiumX² High-Level ZK-TLS verified (dual-matched PCH + ECDSA P-384 + hybrid PQC + settled ZK rollup)",
             canonicalExpected, cert.icFingerprintHex, cert.certFingerprintHex, checks,
         )
-    }
-
-    /**
-     * Offline verification with zero peers: for the epoch-1 settlement of a single registration the tree is
-     * [Leaf0 = MERKLE_GENESIS_ROOT, leaf], root = H(0x01 || Leaf0 || leaf), and the recursive accumulator is
-     * derivable from GENESIS_ANCHOR, so the Fiat-Shamir challenge and ZK witness response can be recomputed locally.
-     */
-    fun offlineGenesisRootedProof(proof: ZkAcceptanceProof, merkleGenesisRootHex: String): Boolean { try {
-        if (proof.epochNumber != 1L || proof.merklePath.size != 1) return false
-        val step = proof.merklePath[0]
-        if (step.position != "left" || !step.siblingHex.equals(merkleGenesisRootHex, ignoreCase = true)) return false
-        val root = DnisMerkle.hashNode(DnisCrypto.unhex(merkleGenesisRootHex), DnisCrypto.unhex(proof.leafHashHex))
-        val rootHex = DnisCrypto.hex(root)
-        if (!rootHex.equals(proof.epochRootHex, ignoreCase = true)) return false
-        val genesisAnchorHex = DnisGenesis.canonical.genesisAnchorHex
-        val accumulator = DnisCrypto.hex(
-            DnisCrypto.domainHash("ElysiumX2/Rollup/RecursiveEpoch/v1", genesisAnchorHex, merkleGenesisRootHex, rootHex, "1"),
-        )
-        val challenge = DnisCrypto.domainHash(
-            "ElysiumX2/ZKAccept/Challenge/v1", "1", rootHex, proof.distributedId, proof.icFingerprintHex, proof.blindedOwnerHandleHex, proof.leafHashHex,
-        )
-        if (!DnisCrypto.constantTimeEqual(challenge, DnisCrypto.unhexOrNull(proof.fiatShamirChallengeHex) ?: ByteArray(0))) return false
-        val response = DnisCrypto.domainHash(
-            "ElysiumX2/ZKAccept/Response/v1", proof.fiatShamirChallengeHex, accumulator, proof.icFingerprintHex, proof.blindedOwnerHandleHex,
-        )
-        return DnisCrypto.constantTimeEqual(response, DnisCrypto.unhexOrNull(proof.zkWitnessResponseHex) ?: ByteArray(0))
-    } catch (_: Exception) { return false }
     }
 }

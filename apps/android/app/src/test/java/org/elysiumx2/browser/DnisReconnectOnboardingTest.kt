@@ -73,10 +73,32 @@ class DnisReconnectOnboardingTest {
         assertEquals(listOf(ReconnectState.OFFLINE, ReconnectState.VALIDATING_LOCAL, ReconnectState.REBUILDING_CLOVES, ReconnectState.ONLINE), online.stateHistory)
         assertEquals(o.rollupHeader.epochNumber + 1, online.epochBroadcast!!.epoch)
         assertEquals(DnisGenesis.GENESIS_ANCHOR_HEX, online.epochBroadcast!!.genesisAnchorHex)
-        assertTrue(DnisHybrid.verify(
-            DnisCrypto.domainHash("ElysiumX2/Reconnect/LeaseAnnounce/v1", online.epochBroadcast!!.epoch.toString(), o.distributedId, o.icFingerprintHex,
-                DnisGenesis.GENESIS_ANCHOR_HEX, online.epochBroadcast!!.dayBucket, "nonce"),
-            online.epochBroadcast!!.signature, o.ceremonyBundle.ceremony.containerPublicKeyPem, o.ceremonyBundle.ceremony.containerPqcPublicKeyHex))
+        val ann = online.epochBroadcast!!
+        val ls = ann.leaseSet
+        // Real lease-set nonce (12 random bytes) is bound into the signed announcement digest, as in reconnect.ts.
+        assertEquals(24, ls.nonceHex.length)
+        assertEquals(6, ls.leaseCount)
+        assertEquals(o.distributedId, ls.distributedId)
+        val digest = DnisReconnectManager.leaseAnnounceDigest(ann.epoch, o.distributedId, o.icFingerprintHex, DnisGenesis.GENESIS_ANCHOR_HEX, ls)
+        assertArrayEquals(DnisCrypto.domainHash("ElysiumX2/Reconnect/LeaseAnnounce/v1", ann.epoch.toString(), o.distributedId, o.icFingerprintHex,
+            DnisGenesis.GENESIS_ANCHOR_HEX, ls.dayBucket, ls.nonceHex), digest)
+        assertTrue(DnisHybrid.verify(digest, ann.signature, o.ceremonyBundle.ceremony.containerPublicKeyPem, o.ceremonyBundle.ceremony.containerPqcPublicKeyHex))
+        // Placeholder nonce must NOT verify.
+        val placeholder = DnisCrypto.domainHash("ElysiumX2/Reconnect/LeaseAnnounce/v1", ann.epoch.toString(), o.distributedId, o.icFingerprintHex,
+            DnisGenesis.GENESIS_ANCHOR_HEX, ls.dayBucket, "nonce")
+        assertFalse(DnisHybrid.verify(placeholder, ann.signature, o.ceremonyBundle.ceremony.containerPublicKeyPem, o.ceremonyBundle.ceremony.containerPqcPublicKeyHex))
+        // Lease set decrypts (ChaCha20-Poly1305) to the 6 reference-format leases.
+        val plain = DnisLeaseSet.decryptLeaseSet(ls, o.icFingerprintHex)
+        assertNotNull(plain)
+        assertTrue(plain!!.startsWith("[{\"leaseId\":"))
+        assertEquals(6, Regex("\"tunnelId\"").findAll(plain).count())
+        assertNull(DnisLeaseSet.decryptLeaseSet(ls.copy(authTagHex = "00" + ls.authTagHex.substring(2)), o.icFingerprintHex))
+        // Each resume builds a fresh lease-set nonce.
+        mgr.goOffline()
+        val again = mgr.resumeFromLocalState(localState(o), onlinePeerCount = 3)
+        assertNotEquals(ls.nonceHex, again.epochBroadcast!!.leaseSet.nonceHex)
+        mgr.goOffline()
+        mgr.resumeFromLocalState(localState(o), onlinePeerCount = 3)
         // Fresh ephemeral cloves every resume (rotated hops)
         assertTrue(online.freshHopIds.intersect(solo.freshHopIds.toSet()).isEmpty())
         // Same container rebinds the same localhost port

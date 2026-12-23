@@ -134,16 +134,76 @@ class EncryptedLocalDaemonState(
 
 data class LeaseEntry(val leaseId: String, val gatewayHopId: String, val tunnelId: String, val expiresAt: Long)
 
+/** Daily-rotating encrypted LeaseSet (6 leases, 10-minute TTL), identical to the reference garlic transport. */
+data class EncryptedLeaseSet(
+    val distributedId: String,
+    val dayBucket: String,
+    val issuedAt: Long,
+    val expiresAt: Long,
+    val leaseCount: Int,
+    val nonceHex: String,
+    val authTagHex: String,
+    val encryptedLeases: ByteArray,
+)
+
 data class GossipLeaseAnnouncement(
     val epoch: Long,
     val distributedId: String,
     val icFingerprintHex: String,
     val genesisAnchorHex: String,
-    val dayBucket: String,
-    val leases: List<LeaseEntry>,
+    val leaseSet: EncryptedLeaseSet,
     val announcedAt: Long,
     val signature: HybridSignatureEnvelope,
 )
+
+object DnisLeaseSet {
+    const val LEASE_COUNT = 6
+    const val LEASE_TTL_MS = 10 * 60 * 1000L
+
+    /** JSON.stringify(leases) with the reference field insertion order. */
+    fun leasesJson(leases: List<LeaseEntry>): String {
+        val q = "\""
+        return leases.joinToString(",", "[", "]") { l ->
+            "{" + q + "leaseId" + q + ":" + DnisCrypto.jsonString(l.leaseId) +
+                "," + q + "gatewayHopId" + q + ":" + DnisCrypto.jsonString(l.gatewayHopId) +
+                "," + q + "tunnelId" + q + ":" + DnisCrypto.jsonString(l.tunnelId) +
+                "," + q + "expiresAt" + q + ":" + l.expiresAt + "}"
+        }
+    }
+
+    private fun chacha(encrypt: Boolean, key: ByteArray, nonce: ByteArray, aad: ByteArray, input: ByteArray): ByteArray {
+        val c = org.bouncycastle.crypto.modes.ChaCha20Poly1305()
+        c.init(encrypt, org.bouncycastle.crypto.params.AEADParameters(org.bouncycastle.crypto.params.KeyParameter(key), 128, nonce, aad))
+        val out = ByteArray(c.getOutputSize(input.size))
+        var n = c.processBytes(input, 0, input.size, out, 0)
+        n += c.doFinal(out, n)
+        return out.copyOf(n)
+    }
+
+    fun buildEncryptedLeaseSet(distributedId: String, icFingerprintHex: String, gatewayHopIds: List<String>, nowMs: Long = System.currentTimeMillis()): Pair<EncryptedLeaseSet, List<LeaseEntry>> {
+        val dayBucket = Instant.ofEpochMilli(nowMs).atZone(ZoneOffset.UTC).toLocalDate().toString()
+        val leases = (0 until LEASE_COUNT).map { i ->
+            LeaseEntry(
+                DnisCrypto.hex(DnisCrypto.domainHash("ElysiumX2/Lease", distributedId, dayBucket, i.toString()).copyOf(8)),
+                gatewayHopIds.getOrNull(i % gatewayHopIds.size) ?: ("hop-" + i),
+                DnisCrypto.hex(DnisCrypto.randomBytes(8)),
+                nowMs + LEASE_TTL_MS,
+            )
+        }
+        val key = DnisCrypto.hkdfSha3_256(DnisCrypto.unhex(icFingerprintHex), "ElysiumX2/LeaseSet/DailyKey/v1", distributedId + ":" + dayBucket, 32)
+        val nonce = DnisCrypto.randomBytes(12)
+        val sealed = chacha(true, key, nonce, DnisCrypto.utf8(distributedId + ":" + dayBucket), DnisCrypto.utf8(leasesJson(leases)))
+        val ct = sealed.copyOf(sealed.size - 16)
+        val tag = sealed.copyOfRange(sealed.size - 16, sealed.size)
+        return EncryptedLeaseSet(distributedId, dayBucket, nowMs, nowMs + LEASE_TTL_MS, leases.size, DnisCrypto.hex(nonce), DnisCrypto.hex(tag), ct) to leases
+    }
+
+    /** Decrypt and authenticate a lease set (returns null on auth failure). */
+    fun decryptLeaseSet(leaseSet: EncryptedLeaseSet, icFingerprintHex: String): String? = try {
+        val key = DnisCrypto.hkdfSha3_256(DnisCrypto.unhex(icFingerprintHex), "ElysiumX2/LeaseSet/DailyKey/v1", leaseSet.distributedId + ":" + leaseSet.dayBucket, 32)
+        String(chacha(false, key, DnisCrypto.unhex(leaseSet.nonceHex), DnisCrypto.utf8(leaseSet.distributedId + ":" + leaseSet.dayBucket), leaseSet.encryptedLeases + DnisCrypto.unhex(leaseSet.authTagHex)), Charsets.UTF_8)
+    } catch (_: Exception) { null }
+}
 
 data class ReconnectAuditRecord(
     val state: ReconnectState,
@@ -177,6 +237,13 @@ class DnisReconnectManager(
     fun getActiveHopIds() = activeHops.map { it.hopId }
 
     companion object {
+        /** Reference digest: domainHash(tag, epoch, distributedId, ic, genesisAnchorHex, leaseSet.dayBucket, leaseSet.nonceHex). */
+        fun leaseAnnounceDigest(epoch: Long, distributedId: String, icFingerprintHex: String, genesisAnchorHex: String, leaseSet: EncryptedLeaseSet): ByteArray =
+            DnisCrypto.domainHash(
+                "ElysiumX2/Reconnect/LeaseAnnounce/v1", epoch.toString(), distributedId, icFingerprintHex,
+                genesisAnchorHex, leaseSet.dayBucket, leaseSet.nonceHex,
+            )
+
         /** Jittered exponential backoff (base 1s, max 60s, +/-25% jitter). Zero clearnet probes. */
         fun computeJitteredBackoffMs(attempt: Int, baseMs: Long = 1000, maxMs: Long = 60_000, jitterFraction: Double = Math.random()): Long {
             val safeAttempt = maxOf(0, attempt)
@@ -258,22 +325,11 @@ class DnisReconnectManager(
 
         currentEpoch = maxOf(currentEpoch, local.lastEpoch) + 1
         reconnectAttempts = 0
-        val dayBucket = Instant.ofEpochMilli(nowMs).atZone(ZoneOffset.UTC).toLocalDate().toString()
-        val leases = (0 until 3).map { i ->
-            LeaseEntry(
-                DnisCrypto.hex(DnisCrypto.domainHash("ElysiumX2/Lease", local.distributedId, dayBucket, i.toString()).copyOf(8)),
-                freshHopIds[i % freshHopIds.size],
-                DnisCrypto.hex(DnisCrypto.randomBytes(8)),
-                nowMs + 600_000,
-            )
-        }
+        val leaseSet = DnisLeaseSet.buildEncryptedLeaseSet(local.distributedId, local.icFingerprintHex, freshHopIds, nowMs).first
         val canonicalGenesis = DnisGenesis.deriveSwarmGenesisAnchor(local.swarm)
-        val digest = DnisCrypto.domainHash(
-            "ElysiumX2/Reconnect/LeaseAnnounce/v1", currentEpoch.toString(), local.distributedId, local.icFingerprintHex,
-            canonicalGenesis.genesisAnchorHex, dayBucket, "nonce",
-        )
+        val digest = leaseAnnounceDigest(currentEpoch, local.distributedId, local.icFingerprintHex, canonicalGenesis.genesisAnchorHex, leaseSet)
         val sig = DnisHybrid.sign(digest, local.containerKeyPair)
-        val announcement = GossipLeaseAnnouncement(currentEpoch, local.distributedId, local.icFingerprintHex, canonicalGenesis.genesisAnchorHex, dayBucket, leases, nowMs, sig)
+        val announcement = GossipLeaseAnnouncement(currentEpoch, local.distributedId, local.icFingerprintHex, canonicalGenesis.genesisAnchorHex, leaseSet, nowMs, sig)
         state = ReconnectState.ONLINE
         history.add(state)
         return ReconnectAuditRecord(
