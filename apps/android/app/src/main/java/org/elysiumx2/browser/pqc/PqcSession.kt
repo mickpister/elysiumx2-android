@@ -1,6 +1,24 @@
 package org.elysiumx2.browser.pqc
 
-data class SealedCookie(val origin: String, val name: String, val n: Long, val blob: ByteArray)
+data class CookieAttributes(
+    val sameSite: String = "Lax",
+    val secure: Boolean = false,
+    val path: String = "/",
+    val domain: String? = null,
+    val httpOnly: Boolean = false,
+)
+
+data class SealedCookie(
+    val origin: String,
+    val name: String,
+    val n: Long,
+    val blob: ByteArray,
+    val sameSite: String = "Lax",
+    val secure: Boolean = false,
+    val path: String = "/",
+    val domain: String? = null,
+    val httpOnly: Boolean = false,
+)
 
 class PqcSession(private val keyring: AndroidKeyring = AndroidKeyring()) {
     var state: String = "INIT"
@@ -55,7 +73,7 @@ class PqcSession(private val keyring: AndroidKeyring = AndroidKeyring()) {
         return false
     }
 
-    fun sealCookie(origin: String, name: String, value: String) {
+    fun sealCookie(origin: String, name: String, value: String, attrs: CookieAttributes = CookieAttributes()) {
         val material = keys ?: error("vault closed")
         val cert = pkTls ?: error("vault closed")
         val session = sid ?: error("vault closed")
@@ -64,8 +82,18 @@ class PqcSession(private val keyring: AndroidKeyring = AndroidKeyring()) {
         val nonce = PqcCrypto.hkdfExpand(material.kCookie, PqcCrypto.concat("NONCE".toByteArray(), PqcCrypto.uint64(cookieSeq)), 12)
         val aad = PqcCrypto.concat(PqcCrypto.sha3(cert), session, PqcCrypto.uint64(cookieSeq))
         val blob = PqcCrypto.aesSeal(material.kCookie, nonce, value.toByteArray(), aad)
-        cookies.removeAll { it.origin == origin && it.name == name }
-        cookies += SealedCookie(origin, name, cookieSeq, blob)
+        cookies.removeAll { it.origin == origin && it.name == name && it.path == attrs.path && it.domain == attrs.domain }
+        cookies += SealedCookie(
+            origin = origin,
+            name = name,
+            n = cookieSeq,
+            blob = blob,
+            sameSite = attrs.sameSite,
+            secure = attrs.secure,
+            path = attrs.path,
+            domain = attrs.domain,
+            httpOnly = attrs.httpOnly,
+        )
     }
 
     fun openCookie(origin: String, name: String, pk: ByteArray, sessionId: ByteArray): String? {

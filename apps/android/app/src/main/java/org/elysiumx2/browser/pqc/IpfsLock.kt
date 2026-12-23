@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit
 
 const val IPFS_MAX_LIFETIME_SEC = 63072000L
 const val ROGUE_REINSTALL = "Rogue Reinstall / Root Mismatch Detected"
+const val MAX_CHAIN_WALK_HOPS = 16
 
 data class AnchorCacheEntry(
     val cid: String,
@@ -309,7 +310,9 @@ object IpfsLock {
         val liveCompressed = ecdsaPk?.let { HybridSig.compressed(it) }
         val liveOk = liveCompressed != null && liveCompressed.contentEquals(payloadParent) && mldsaPk != null && mldsaPk.contentEquals(payloadMl) &&
             HybridSig.verifyCertbotHybrid(message, envelope.optString("ecdsa_sig_b64"), envelope.optString("mldsa65_sig_b64"), envelope.optString("sig_alg"), ecdsaPk, mldsaPk)
-        // F10: Enforce strict epoch monotonicity and anti-equivocation while unexpired anchor is active
+        // F10 + Claim #4: Enforce strict epoch monotonicity and anti-equivocation while unexpired anchor is active,
+        // allowing skipped-epoch advances (e.g. epoch 1 -> 3 or 1 -> 5) for the same parent key with an opportunistic
+        // bounded prev_cid walk (max 16 hops), while requiring a full verified chain walk on parent key rotation.
         if (active != null && now <= active.expiresAt) {
             if (epoch < active.epoch) {
                 return result("failed", "IPFS anchor epoch rollback rejected", issued = issued, expires = expires, epoch = epoch)
@@ -317,19 +320,68 @@ object IpfsLock {
             if (epoch == active.epoch && cid != active.cid) {
                 return result("failed", "IPFS anchor epoch equivocation rejected", issued = issued, expires = expires, epoch = epoch)
             }
-            if (cid != active.cid && payload.optString("prev_cid") != active.cid) {
-                if (!active.parentPubFp.equals(payload.optString("parent_pub_fp"), true)) {
-                    return result("failed", ROGUE_REINSTALL)
-                }
-                return result("failed", "IPFS anchor chain link (prev_cid) missing", issued = issued, expires = expires, epoch = epoch)
-            }
-        }
-        if (active != null && now <= active.expiresAt && !active.parentPubFp.equals(payload.optString("parent_pub_fp"), true)) {
             val cachedEcdsa = HybridSig.decodeKey(active.parentEcdsaPk)
             val cachedMl = HybridSig.decodeKey(active.parentMlDsaPk)
-            val chain = payload.optString("prev_cid") == active.cid &&
-                HybridSig.verifyCertbotHybrid(message, envelope.optString("ecdsa_sig_b64"), envelope.optString("mldsa65_sig_b64"), envelope.optString("sig_alg"), cachedEcdsa, cachedMl)
-            if (!chain) return result("failed", ROGUE_REINSTALL)
+            val sameParentKeys = active.parentPubFp.equals(payload.optString("parent_pub_fp"), true) &&
+                (cachedEcdsa == null || cachedEcdsa.contentEquals(payloadParent)) &&
+                (cachedMl == null || cachedMl.contentEquals(payloadMl))
+            if (sameParentKeys) {
+                if (!liveOk) return result("failed", "parent signature rejected")
+                val prevCid = payload.optString("prev_cid")
+                if (cid != active.cid && prevCid.isNotBlank() && prevCid != active.cid) {
+                    val walkErr = walkAnchorChain(
+                        client = client,
+                        domain = domain,
+                        port = port,
+                        startPrevCid = prevCid,
+                        startEpoch = epoch,
+                        targetCid = active.cid,
+                        targetEpoch = active.epoch,
+                        targetEcdsa = cachedEcdsa,
+                        targetMl = cachedMl,
+                        requireComplete = false,
+                        currentParentEcdsa = payloadParent,
+                        currentParentMl = payloadMl,
+                        onFetch = { fetches += 1 },
+                    )
+                    if (walkErr != null) return result("failed", walkErr, issued = issued, expires = expires, epoch = epoch)
+                }
+            } else {
+                // Parent key rotated while unexpired anchor is active: require full verified chain walk to active.cid
+                val prevCid = payload.optString("prev_cid")
+                if (prevCid == active.cid) {
+                    val directSigned = HybridSig.verifyCertbotHybrid(
+                        message,
+                        envelope.optString("ecdsa_sig_b64"),
+                        envelope.optString("mldsa65_sig_b64"),
+                        envelope.optString("sig_alg"),
+                        cachedEcdsa,
+                        cachedMl,
+                    )
+                    if (!directSigned) return result("failed", ROGUE_REINSTALL)
+                } else {
+                    if (prevCid.isBlank()) return result("failed", ROGUE_REINSTALL)
+                    // Require live signature OR predecessor-signed chain; walk back to active.cid
+                    val walkErr = walkAnchorChain(
+                        client = client,
+                        domain = domain,
+                        port = port,
+                        startPrevCid = prevCid,
+                        startEpoch = epoch,
+                        targetCid = active.cid,
+                        targetEpoch = active.epoch,
+                        targetEcdsa = cachedEcdsa,
+                        targetMl = cachedMl,
+                        requireComplete = true,
+                        currentParentEcdsa = payloadParent,
+                        currentParentMl = payloadMl,
+                        headEnvelope = envelope,
+                        headMessage = message,
+                        onFetch = { fetches += 1 },
+                    )
+                    if (walkErr != null) return result("failed", ROGUE_REINSTALL, issued = issued, expires = expires, epoch = epoch)
+                }
+            }
         } else if (!liveOk) {
             return result("failed", "parent signature rejected")
         }
@@ -342,6 +394,123 @@ object IpfsLock {
         AnchorCache.clearTombstone(domain)
         val genesis = payload.optString("prev_cid").ifBlank { "genesis" }.let { if (it == "genesis") it else "chain $it" }
         return IpfsLockResult(true, "verified", cid, epoch, issued, expires, gateway, genesis, null, fetches)
+    }
+
+
+    private fun walkAnchorChain(
+        client: OkHttpClient?,
+        domain: String,
+        port: Int,
+        startPrevCid: String,
+        startEpoch: Int,
+        targetCid: String,
+        targetEpoch: Int,
+        targetEcdsa: ByteArray?,
+        targetMl: ByteArray?,
+        requireComplete: Boolean,
+        currentParentEcdsa: ByteArray,
+        currentParentMl: ByteArray,
+        headEnvelope: JSONObject? = null,
+        headMessage: ByteArray? = null,
+        onFetch: () -> Unit,
+    ): String? {
+        val host = if (port != 443) "$domain:$port" else domain
+        val visited = HashSet<String>()
+        var nextCid = startPrevCid
+        var prevEpoch = startEpoch
+        var childEnvelope = headEnvelope
+        var childMessage = headMessage
+        var childParentEcdsa = currentParentEcdsa
+        var childParentMl = currentParentMl
+
+        for (hop in 0 until MAX_CHAIN_WALK_HOPS) {
+            if (nextCid.isBlank() || !visited.add(nextCid)) {
+                return if (requireComplete) ROGUE_REINSTALL else null
+            }
+            val urls = gateways.map { it + nextCid } + "https://$host/.well-known/elysiumx2-anchor"
+            var raw: ByteArray? = null
+            for (url in urls) {
+                onFetch()
+                val got = fetcher?.invoke(url) ?: client?.let { fetch(it, url) }
+                if (got != null && got.isNotEmpty()) {
+                    raw = got
+                    break
+                }
+            }
+            if (raw == null) {
+                return if (requireComplete) ROGUE_REINSTALL else null
+            }
+            if (!Cid.matches(nextCid, raw)) return "CIDv1 mismatch"
+            val text = String(raw, Charsets.UTF_8)
+            if (text.endsWith("\n") || text.endsWith("\r")) return "anchor envelope rejected"
+            val env = try { JSONObject(text) } catch (_: Exception) { return "anchor envelope rejected" }
+            if (CanonicalJson.encode(env) != text) return "anchor envelope rejected"
+            val pay = env.optJSONObject("payload") ?: return "anchor envelope rejected"
+            val hopEpoch = pay.optInt("epoch", -1)
+            if (hopEpoch < targetEpoch || hopEpoch >= prevEpoch) {
+                return "IPFS anchor epoch rollback rejected"
+            }
+            val hopEcdsa = HybridSig.decodeKey(pay.optString("parent_pub_b64")) ?: return "anchor envelope rejected"
+            val hopMl = HybridSig.decodeKey(pay.optString("parent_mldsa65_pub_b64")) ?: return "anchor envelope rejected"
+            val hopMsg = CanonicalJson.encode(pay).toByteArray()
+
+            // Verify child hop was signed by either its own parent (if same parent) or this predecessor's parent
+            if (childEnvelope != null && childMessage != null) {
+                val childSignedByHop = HybridSig.verifyCertbotHybrid(
+                    childMessage,
+                    childEnvelope.optString("ecdsa_sig_b64"),
+                    childEnvelope.optString("mldsa65_sig_b64"),
+                    childEnvelope.optString("sig_alg"),
+                    hopEcdsa,
+                    hopMl,
+                )
+                val sameParentAsHop = hopEcdsa.contentEquals(childParentEcdsa) && hopMl.contentEquals(childParentMl)
+                if (!childSignedByHop && (!sameParentAsHop || !HybridSig.verifyCertbotHybrid(
+                        childMessage,
+                        childEnvelope.optString("ecdsa_sig_b64"),
+                        childEnvelope.optString("mldsa65_sig_b64"),
+                        childEnvelope.optString("sig_alg"),
+                        childParentEcdsa,
+                        childParentMl,
+                    ))
+                ) {
+                    return if (requireComplete) ROGUE_REINSTALL else "parent signature rejected"
+                }
+            }
+
+            // Verify this hop's own signature (either self-signed or signed by target if it links directly to targetCid)
+            val hopPrev = pay.optString("prev_cid")
+            if (hopPrev == targetCid) {
+                val targetKeyOk = HybridSig.verifyCertbotHybrid(
+                    hopMsg,
+                    env.optString("ecdsa_sig_b64"),
+                    env.optString("mldsa65_sig_b64"),
+                    env.optString("sig_alg"),
+                    targetEcdsa ?: hopEcdsa,
+                    targetMl ?: hopMl,
+                )
+                if (!targetKeyOk) return if (requireComplete) ROGUE_REINSTALL else "parent signature rejected"
+                return null
+            }
+
+            val selfSigned = HybridSig.verifyCertbotHybrid(
+                hopMsg,
+                env.optString("ecdsa_sig_b64"),
+                env.optString("mldsa65_sig_b64"),
+                env.optString("sig_alg"),
+                hopEcdsa,
+                hopMl,
+            )
+            if (!selfSigned && !requireComplete) return "parent signature rejected"
+
+            prevEpoch = hopEpoch
+            childEnvelope = env
+            childMessage = hopMsg
+            childParentEcdsa = hopEcdsa
+            childParentMl = hopMl
+            nextCid = hopPrev
+        }
+        return if (requireComplete) ROGUE_REINSTALL else null
     }
 
     private fun fetch(client: OkHttpClient, url: String): ByteArray? {

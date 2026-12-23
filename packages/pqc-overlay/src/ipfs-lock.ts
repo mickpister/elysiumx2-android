@@ -442,7 +442,70 @@ export async function verifyIpfsLock(input: {
     sameHex(payload.ep_sha3, input.live.epSha3);
   if (!fieldsOk) return empty("failed", "broadcast coherence mismatch");
 
-  // F10: Enforce strict epoch monotonicity and anti-equivocation while unexpired anchor is active
+  // F10 + Claim #4: Enforce strict epoch monotonicity and anti-equivocation while unexpired anchor is active,
+  // allowing skipped-epoch advances for the same parent key (with bounded opportunistic prev_cid walk up to 16 hops)
+  // while requiring a full verified chain walk back to active.cid on parent key rotation.
+  const MAX_CHAIN_WALK_HOPS = 16;
+  const walkChain = async (requireComplete: boolean): Promise<string | null> => {
+    const visited = new Set<string>();
+    let nextCid = payload.prev_cid || "";
+    let prevEpoch = payload.epoch;
+    let childEnv: AnchorEnvelope = envelope;
+    let childMsg: Uint8Array = message;
+    let childEcdsa = payloadParent;
+    let childMl = payloadMl;
+    const cachedKeys = keysFromCache(active!);
+
+    for (let hop = 0; hop < MAX_CHAIN_WALK_HOPS; hop++) {
+      if (!nextCid || visited.has(nextCid)) return requireComplete ? ROGUE_REINSTALL : null;
+      visited.add(nextCid);
+      let raw: Uint8Array | null = null;
+      for (const url of anchorUrls(nextCid, input.live.domain, input.live.port)) {
+        fetches += 1;
+        const got = await fetchBytes(url);
+        if (got && got.length) {
+          raw = got;
+          break;
+        }
+      }
+      if (!raw) return requireComplete ? ROGUE_REINSTALL : null;
+      if (!cidMatchesContent(nextCid, raw)) return "CIDv1 mismatch";
+      const hopEnv = parseAnchorEnvelope(raw);
+      if (!hopEnv) return "anchor envelope rejected";
+      const hopPay = hopEnv.payload;
+      if (hopPay.epoch < active!.epoch || hopPay.epoch >= prevEpoch) {
+        return "IPFS anchor epoch rollback rejected";
+      }
+      const hopEcdsa = decodePublicKey(hopPay.parent_pub_b64);
+      const hopMl = decodePublicKey(hopPay.parent_mldsa65_pub_b64);
+      if (!hopEcdsa || !hopMl) return "anchor envelope rejected";
+      const hopMsg = anchorMessage(hopPay);
+
+      const childSignedByHop = verifyCertbotHybrid(childMsg, childEnv, { ecdsaPk: hopEcdsa, mldsaPk: hopMl });
+      const sameAsHop = Boolean(childEcdsa && childMl && sameBytes(hopEcdsa, childEcdsa) && sameBytes(hopMl, childMl));
+      if (!childSignedByHop && (!sameAsHop || !verifyCertbotHybrid(childMsg, childEnv, { ecdsaPk: childEcdsa, mldsaPk: childMl }))) {
+        return requireComplete ? ROGUE_REINSTALL : "parent signature rejected";
+      }
+      if (hopPay.prev_cid === active!.cid) {
+        const targetKeys = cachedKeys.ecdsaPk && cachedKeys.mldsaPk ? cachedKeys : { ecdsaPk: hopEcdsa, mldsaPk: hopMl };
+        if (!verifyCertbotHybrid(hopMsg, hopEnv, targetKeys)) {
+          return requireComplete ? ROGUE_REINSTALL : "parent signature rejected";
+        }
+        return null;
+      }
+      if (!requireComplete && !verifyCertbotHybrid(hopMsg, hopEnv, { ecdsaPk: hopEcdsa, mldsaPk: hopMl })) {
+        return "parent signature rejected";
+      }
+      prevEpoch = hopPay.epoch;
+      childEnv = hopEnv;
+      childMsg = hopMsg;
+      childEcdsa = hopEcdsa;
+      childMl = hopMl;
+      nextCid = hopPay.prev_cid || "";
+    }
+    return requireComplete ? ROGUE_REINSTALL : null;
+  };
+
   if (active && now <= active.expires_at) {
     if (payload.epoch < active.epoch) {
       return empty("failed", "IPFS anchor epoch rollback rejected", { issuedAt, expiresAt, epoch: payload.epoch });
@@ -450,18 +513,27 @@ export async function verifyIpfsLock(input: {
     if (payload.epoch === active.epoch && input.dns.ipfsCid !== active.cid) {
       return empty("failed", "IPFS anchor epoch equivocation rejected", { issuedAt, expiresAt, epoch: payload.epoch });
     }
-    if (input.dns.ipfsCid !== active.cid && payload.prev_cid !== active.cid) {
-      if (!sameHex(active.parent_pub_fp, payload.parent_pub_fp)) {
-        return empty("failed", ROGUE_REINSTALL);
-      }
-      return empty("failed", "IPFS anchor chain link (prev_cid) missing", { issuedAt, expiresAt, epoch: payload.epoch });
-    }
-  }
+    const cachedKeys = keysFromCache(active);
+    const sameParentKeys =
+      sameHex(active.parent_pub_fp, payload.parent_pub_fp) &&
+      (!cachedKeys.ecdsaPk || (payloadParent != null && sameBytes(cachedKeys.ecdsaPk, payloadParent))) &&
+      (!cachedKeys.mldsaPk || (payloadMl != null && sameBytes(cachedKeys.mldsaPk, payloadMl)));
 
-  if (active && now <= active.expires_at && !sameHex(active.parent_pub_fp, payload.parent_pub_fp)) {
-    const chainSigned =
-      payload.prev_cid === active.cid && verifyCertbotHybrid(message, envelope, keysFromCache(active));
-    if (!chainSigned) return empty("failed", ROGUE_REINSTALL);
+    if (sameParentKeys) {
+      if (!liveSigOk) return empty("failed", "parent signature rejected");
+      if (input.dns.ipfsCid !== active.cid && payload.prev_cid && payload.prev_cid !== active.cid) {
+        const walkErr = await walkChain(false);
+        if (walkErr) return empty("failed", walkErr, { issuedAt, expiresAt, epoch: payload.epoch });
+      }
+    } else {
+      if (payload.prev_cid === active.cid) {
+        const chainSigned = verifyCertbotHybrid(message, envelope, cachedKeys);
+        if (!chainSigned) return empty("failed", ROGUE_REINSTALL);
+      } else {
+        const walkErr = await walkChain(true);
+        if (walkErr) return empty("failed", ROGUE_REINSTALL, { issuedAt, expiresAt, epoch: payload.epoch });
+      }
+    }
   } else if (!liveSigOk) {
     return empty("failed", "parent signature rejected");
   }

@@ -63,6 +63,20 @@
                     android:scaleType="fitCenter"
                     android:visibility="gone"/>
 
+                <TextView
+                    android:id="@+id/privateBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="20dp"
+                    android:layout_marginStart="5dp"
+                    android:gravity="center"
+                    android:paddingStart="6dp"
+                    android:paddingEnd="6dp"
+                    android:text="PRIVATE"
+                    android:textColor="#FFFFFF"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="gone"/>
+
                 <EditText
                     android:id="@+id/omnibox"
                     android:layout_width="0dp"
@@ -491,6 +505,7 @@
                 <Button android:id="@+id/menuRpp100" android:layout_width="0dp" android:layout_height="wrap_content" android:minHeight="36dp" android:layout_weight="1" android:minWidth="0dp" android:paddingTop="6dp" android:paddingBottom="6dp" android:text="100" android:textAllCaps="false" android:gravity="center" android:includeFontPadding="false" android:textSize="13sp"/>
             </LinearLayout>
             <Button android:id="@+id/menuSearchMode" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="Mode: ElysiumX² Only" android:textAllCaps="false" android:textSize="13sp"/>
+            <Button android:id="@+id/menuPrivateMode" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="Private Mode: Off" android:textAllCaps="false" android:textSize="13sp"/>
             <Button android:id="@+id/menuWiki" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="Wiki · How Search Works" android:textAllCaps="false" android:textSize="13sp"/>
             <Button android:id="@+id/menuTheme" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="Light Mode" android:textAllCaps="false" android:textSize="13sp"/>
             <Button android:id="@+id/menuVault" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="Password Vault" android:textAllCaps="false" android:textSize="13sp"/>

@@ -69,6 +69,7 @@ class MainActivity : AppCompatActivity() {
     private val searchGeneration = AtomicLong(0L)
     private lateinit var vault: PasswordVault
     private var recoveredPassword: String = ""
+    private var recoveredOrigin: String = ""
 
     private fun searchPrefs(): SearchPreferences = SearchPreferences(resultsPerPage, mixScrapedEngines, developerMode)
 
@@ -100,15 +101,22 @@ class MainActivity : AppCompatActivity() {
             try { Thread.sleep(4000) } catch (_: InterruptedException) { }
             OrganicCrawler.runIdleSpiderPass(core, indexFile, maxPages = 3, privateMode = privateMode)
         }.apply { isDaemon = true }.start()
-        webView.settings.javaScriptEnabled = true
-        webView.settings.domStorageEnabled = true
+        WebViewSecurityPolicy.applyTo(webView.settings)
+        WebView.setWebContentsDebuggingEnabled(WebViewSecurityPolicy.webContentsDebuggingEnabled(BuildConfig.DEBUG))
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
         webView.addJavascriptInterface(object {
             @JavascriptInterface
             fun request(url: String, method: String, headersJson: String, body: String): String {
+                if (!CookieProtection.isInternalOrigin(pageUrl)) {
+                    return JSONObject()
+                        .put("status", 403)
+                        .put("body", "Untrusted or cross-origin native bridge request blocked")
+                        .put("headers", JSONObject())
+                        .toString()
+                }
                 return try {
-                    CookieProtection.requestJson(intercept, url, method, headersJson, body, pageUrl)
+                    CookieProtection.requestJson(intercept, url, method, headersJson, body, pageUrl, isMainFrame = true)
                 } catch (error: Exception) {
                     JSONObject()
                         .put("status", 502)
@@ -304,7 +312,6 @@ class MainActivity : AppCompatActivity() {
                 if (url.startsWith("http://") || url.startsWith("https://")) {
                     if (!url.startsWith("https://elysium.local")) pageUrl = url
                     CookieProtection.sealAndClear(url)
-                    view.evaluateJavascript(CookieProtection.bridgeScript(), null)
                 }
             }
 
@@ -317,7 +324,6 @@ class MainActivity : AppCompatActivity() {
                 refreshLock(pageUrl)
                 if (isRealRemote) {
                     CookieProtection.sealAndClear(url)
-                    view.evaluateJavascript(CookieProtection.bridgeScript(), null)
                 }
             }
         }
@@ -353,6 +359,12 @@ class MainActivity : AppCompatActivity() {
             menu.visibility = View.GONE
             mixScrapedEngines = !mixScrapedEngines
             getSharedPreferences("elysium_prefs", MODE_PRIVATE).edit().putBoolean("mix_scraped_engines", mixScrapedEngines).apply()
+            applyTheme(darkMode, reloadInternal = true)
+        }
+        findViewById<Button>(R.id.menuPrivateMode).setOnClickListener {
+            menu.visibility = View.GONE
+            privateMode = !privateMode
+            LiveSearch.privateMode = privateMode
             applyTheme(darkMode, reloadInternal = true)
         }
         findViewById<Button>(R.id.menuWiki).setOnClickListener { menu.visibility = View.GONE; openInternal("elysium://wiki") }
@@ -393,13 +405,13 @@ class MainActivity : AppCompatActivity() {
         isMainFrame: Boolean,
     ): InterceptedResponse {
         return try {
-            intercept.fetch(url, method, headers, pageUrl)
+            intercept.fetch(url, method, headers, pageUrl, isForMainFrame = isMainFrame)
         } catch (firstErr: Exception) {
             val host = hostOf(url)
             if (isMainFrame && method == "GET" && host != null && !host.startsWith("www.") && url.startsWith("https://")) {
                 val wwwUrl = url.replaceFirst("https://$host", "https://www.$host")
                 try {
-                    intercept.fetch(wwwUrl, method, headers, pageUrl)
+                    intercept.fetch(wwwUrl, method, headers, pageUrl, isForMainFrame = true)
                 } catch (_: Exception) {
                     throw firstErr
                 }
@@ -426,7 +438,13 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.rootContainer).setBackgroundColor(bg)
         findViewById<View>(R.id.toolbar).setBackgroundColor(surface)
         findViewById<View>(R.id.toolbarDivider).setBackgroundColor(border)
-        findViewById<LinearLayout>(R.id.omniboxPill).background = pillDrawable(elevated, border, 20f)
+        val privatePurple = Color.parseColor("#7C3AED")
+        findViewById<LinearLayout>(R.id.omniboxPill).background = pillDrawable(elevated, if (privateMode) privatePurple else border, 20f)
+        findViewById<TextView>(R.id.privateBadge).apply {
+            visibility = if (privateMode) View.VISIBLE else View.GONE
+            background = pillDrawable(privatePurple, privatePurple, 10f)
+            setTextColor(Color.WHITE)
+        }
         omnibox.setTextColor(text)
         omnibox.setHintTextColor(muted)
 
@@ -461,6 +479,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.menuRppLabel).setTextColor(muted)
         findViewById<Button>(R.id.menuTheme).text = if (darkMode) "☀ Light Mode" else "🌙 Dark Mode"
         findViewById<Button>(R.id.menuSearchMode).text = if (mixScrapedEngines) "Mode: Mix Scraped Engines" else "Mode: ElysiumX² Only"
+        findViewById<Button>(R.id.menuPrivateMode).text = if (privateMode) "Private Mode: On (No Disk Writes)" else "Private Mode: Off"
         findViewById<Button>(R.id.menuProxy).text = if (proxyRelaySpec.isNotBlank()) "Proxy Relay: Active" else "Proxy Relay: Off"
         findViewById<Button>(R.id.menuDevMode).text = if (developerMode) "Developer Mode: On" else "Developer Mode: Off"
         findViewById<Button>(R.id.menuSearch).visibility = if (developerMode) View.VISIBLE else View.GONE
@@ -468,10 +487,13 @@ class MainActivity : AppCompatActivity() {
             val selected = resultsPerPage == value
             styleButton(findViewById(id), if (selected) accent else elevated, if (selected) Color.WHITE else text, if (selected) accent else border, 10f)
         }
-        for (id in listOf(R.id.back, R.id.forward, R.id.menuReload, R.id.menuHome, R.id.menuSearchMode, R.id.menuWiki, R.id.menuTheme, R.id.menuVault, R.id.menuPqc, R.id.menuDns, R.id.menuShield, R.id.menuCookies, R.id.menuProxy, R.id.menuDevMode, R.id.menuSearch)) {
+        for (id in listOf(R.id.back, R.id.forward, R.id.menuReload, R.id.menuHome, R.id.menuSearchMode, R.id.menuPrivateMode, R.id.menuWiki, R.id.menuTheme, R.id.menuVault, R.id.menuPqc, R.id.menuDns, R.id.menuShield, R.id.menuCookies, R.id.menuProxy, R.id.menuDevMode, R.id.menuSearch)) {
             styleButton(findViewById(id), elevated, text, border, 10f)
         }
-        for (id in listOf(R.id.menuSearchMode, R.id.menuWiki, R.id.menuTheme, R.id.menuVault, R.id.menuPqc, R.id.menuDns, R.id.menuShield, R.id.menuCookies, R.id.menuProxy, R.id.menuDevMode, R.id.menuSearch)) {
+        if (privateMode) {
+            styleButton(findViewById(R.id.menuPrivateMode), privatePurple, Color.WHITE, privatePurple, 10f)
+        }
+        for (id in listOf(R.id.menuSearchMode, R.id.menuPrivateMode, R.id.menuWiki, R.id.menuTheme, R.id.menuVault, R.id.menuPqc, R.id.menuDns, R.id.menuShield, R.id.menuCookies, R.id.menuProxy, R.id.menuDevMode, R.id.menuSearch)) {
             styleMenuRow(findViewById(id))
         }
 
@@ -905,6 +927,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.vaultLock).setOnClickListener {
             vault.lock()
             recoveredPassword = ""
+            recoveredOrigin = ""
             findViewById<TextView>(R.id.vaultResult).text = ""
             refreshVault("Locked")
         }
@@ -920,8 +943,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
         findViewById<Button>(R.id.vaultLookup).setOnClickListener {
-            val entry = try { vault.lookup(findViewById<EditText>(R.id.vaultUrl).text.toString()) } catch (_: Exception) { null }
+            val requestedUrl = findViewById<EditText>(R.id.vaultUrl).text.toString()
+            val entry = try { vault.lookup(requestedUrl) } catch (_: Exception) { null }
             recoveredPassword = entry?.password ?: ""
+            recoveredOrigin = entry?.origin ?: ""
             findViewById<TextView>(R.id.vaultResult).text = entry?.password ?: "No entry"
         }
         findViewById<Button>(R.id.vaultCopy).setOnClickListener {
@@ -934,6 +959,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 vault.remove(findViewById<EditText>(R.id.vaultUrl).text.toString())
                 recoveredPassword = ""
+                recoveredOrigin = ""
                 findViewById<TextView>(R.id.vaultResult).text = ""
                 refreshVault("Deleted")
             } catch (error: Exception) {
@@ -942,6 +968,11 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.vaultAutofill).setOnClickListener {
             if (recoveredPassword.isEmpty()) return@setOnClickListener
+            val targetVaultUrl = recoveredOrigin.ifBlank { findViewById<EditText>(R.id.vaultUrl).text.toString() }
+            if (!WebViewSecurityPolicy.canAutofillVault(targetVaultUrl, pageUrl)) {
+                refreshVault("Autofill blocked: HTTPS exact-origin match required")
+                return@setOnClickListener
+            }
             val escaped = recoveredPassword.replace("\\", "\\\\").replace("'", "\\'")
             webView.evaluateJavascript(
                 "document.querySelectorAll('input[type=password]').forEach(function(el){el.value='$escaped';el.dispatchEvent(new Event('input',{bubbles:true}));});",

@@ -363,7 +363,13 @@ object WrapRuntime {
                 ),
             )
             if (!mergeRes.valid) {
-                return failed(mergeRes.reason ?: "taproot_merge curve check failed").copy(certFirewall = firewall.status, matchedIp = firewall.matchedIp, matchedPort = firewall.matchedPort, epSha3 = firewall.epSha3)
+                val baseReason = mergeRes.reason ?: "taproot_merge curve check failed"
+                val reason = if (baseReason.contains("taproot PQC key mismatch", ignoreCase = true)) {
+                    baseReason
+                } else {
+                    "taproot PQC key mismatch: $baseReason"
+                }
+                return failed(reason).copy(certFirewall = firewall.status, matchedIp = firewall.matchedIp, matchedPort = firewall.matchedPort, epSha3 = firewall.epSha3)
             }
         }
         if (!fields["parent_pub_fp"].isNullOrBlank() && parentFp.isNotBlank() && !fields["parent_pub_fp"].equals(parentFp, true)) return failed("parent_pub_fp mismatch")

@@ -1,9 +1,53 @@
 package org.elysiumx2.browser
 
 import android.webkit.CookieManager
+import android.webkit.WebSettings
+import org.elysiumx2.browser.pqc.CookieAttributes
 import org.elysiumx2.browser.pqc.PqcRuntime
+import org.elysiumx2.browser.pqc.SealedCookie
+import org.elysiumx2.browser.vault.VaultDerive
 import org.json.JSONObject
 import java.net.URI
+
+data class ParsedSetCookie(
+    val name: String,
+    val value: String,
+    val attributes: CookieAttributes,
+)
+
+/** F26–F28 explicit WebView hardening policy & vault autofill origin gate. */
+object WebViewSecurityPolicy {
+    const val ALLOW_FILE_ACCESS = false
+    const val ALLOW_CONTENT_ACCESS = false
+    const val ALLOW_FILE_ACCESS_FROM_FILE_URLS = false
+    const val ALLOW_UNIVERSAL_ACCESS_FROM_FILE_URLS = false
+    const val MIXED_CONTENT_MODE = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+
+    fun webContentsDebuggingEnabled(isDebugBuild: Boolean): Boolean = isDebugBuild
+
+    @Suppress("DEPRECATION")
+    fun applyTo(settings: WebSettings) {
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.allowFileAccess = ALLOW_FILE_ACCESS
+        settings.allowContentAccess = ALLOW_CONTENT_ACCESS
+        settings.allowFileAccessFromFileURLs = ALLOW_FILE_ACCESS_FROM_FILE_URLS
+        settings.allowUniversalAccessFromFileURLs = ALLOW_UNIVERSAL_ACCESS_FROM_FILE_URLS
+        settings.mixedContentMode = MIXED_CONTENT_MODE
+    }
+
+    /** F28: Refuse vault autofill unless exact normalized HTTPS origin matches current top-level pageUrl. */
+    fun canAutofillVault(vaultUrl: String?, pageUrl: String?): Boolean {
+        if (vaultUrl.isNullOrBlank() || pageUrl.isNullOrBlank()) return false
+        return try {
+            val normalizedVault = VaultDerive.normalizeOrigin(vaultUrl)
+            val normalizedPage = VaultDerive.normalizeOrigin(pageUrl)
+            normalizedPage.startsWith("https://") && normalizedVault == normalizedPage
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
 
 object CookieProtection {
     fun sealAndClear(url: String) {
@@ -13,13 +57,165 @@ object CookieProtection {
         val manager = try { CookieManager.getInstance() } catch (_: Exception) { return }
         val raw = manager.getCookie(url) ?: return
         val origin = originOf(url, host)
+        val isHttps = url.trim().lowercase().startsWith("https://")
         for (part in raw.split(";")) {
             val pair = part.trim().split("=", limit = 2)
             if (pair.size == 2 && pair[0].isNotBlank()) {
-                session.sealCookie(origin, pair[0].trim(), pair[1].trim())
+                session.sealCookie(
+                    origin,
+                    pair[0].trim(),
+                    pair[1].trim(),
+                    CookieAttributes(sameSite = "Lax", secure = isHttps, path = "/", domain = null, httpOnly = false),
+                )
             }
         }
         manager.removeAllCookies(null)
+    }
+
+    /** F27: Parse a Set-Cookie response header including SameSite, Secure, Path, Domain, and HttpOnly. */
+    fun parseSetCookie(header: String?, requestUrl: String): ParsedSetCookie? {
+        if (header.isNullOrBlank()) return null
+        val parts = header.split(";")
+        val pair = parts.firstOrNull()?.trim()?.split("=", limit = 2) ?: return null
+        if (pair.size != 2 || pair[0].isBlank()) return null
+        val name = pair[0].trim()
+        val value = pair[1].trim()
+
+        var sameSite = "Lax"
+        var secure = false
+        var httpOnly = false
+        var path: String? = null
+        var domain: String? = null
+
+        for (rawAttr in parts.drop(1)) {
+            val attr = rawAttr.trim()
+            if (attr.isEmpty()) continue
+            val eq = attr.indexOf('=')
+            val attrName = (if (eq >= 0) attr.substring(0, eq) else attr).trim().lowercase()
+            val attrVal = if (eq >= 0) attr.substring(eq + 1).trim() else ""
+            when (attrName) {
+                "secure" -> secure = true
+                "httponly" -> httpOnly = true
+                "samesite" -> {
+                    sameSite = when (attrVal.lowercase()) {
+                        "strict" -> "Strict"
+                        "none" -> "None"
+                        "lax" -> "Lax"
+                        else -> "Lax"
+                    }
+                }
+                "path" -> if (attrVal.startsWith("/")) path = attrVal
+                "domain" -> {
+                    val cleaned = attrVal.trimStart('.').lowercase()
+                    if (cleaned.isNotEmpty()) domain = cleaned
+                }
+            }
+        }
+
+        val reqHost = HeaderSanitizer.hostOf(requestUrl)
+        if (domain != null && reqHost != null) {
+            val validDomain = reqHost == domain || reqHost.endsWith(".$domain")
+            if (!validDomain) return null
+        }
+
+        val resolvedPath = path ?: defaultCookiePath(requestUrl)
+        return ParsedSetCookie(
+            name = name,
+            value = value,
+            attributes = CookieAttributes(
+                sameSite = sameSite,
+                secure = secure,
+                path = resolvedPath,
+                domain = domain,
+                httpOnly = httpOnly,
+            ),
+        )
+    }
+
+    private fun defaultCookiePath(url: String): String {
+        val rawPath = try { URI(url).rawPath } catch (_: Exception) { null } ?: return "/"
+        if (!rawPath.startsWith("/") || rawPath == "/") return "/"
+        val idx = rawPath.lastIndexOf('/')
+        return if (idx <= 0) "/" else rawPath.substring(0, idx)
+    }
+
+    /** F27: Enforce Secure, Domain, Path, and SameSite rules before attaching a sealed cookie. */
+    fun shouldSendCookie(
+        cookie: SealedCookie,
+        requestUrl: String,
+        pageUrl: String?,
+        isForMainFrame: Boolean,
+    ): Boolean {
+        val reqUri = try { URI(requestUrl) } catch (_: Exception) { return false }
+        val reqScheme = reqUri.scheme?.lowercase() ?: return false
+        val reqHost = reqUri.host?.lowercase() ?: return false
+        val reqPath = reqUri.rawPath?.ifBlank { "/" } ?: "/"
+
+        // NEVER send Secure cookies over plain http://
+        if (cookie.secure && reqScheme != "https") return false
+
+        // Domain match
+        val cookieOriginHost = HeaderSanitizer.hostOf(cookie.origin)
+        val domainMatches = if (cookie.domain != null) {
+            reqHost == cookie.domain || reqHost.endsWith(".${cookie.domain}")
+        } else {
+            cookieOriginHost != null && reqHost == cookieOriginHost
+        }
+        if (!domainMatches) return false
+
+        // Path match (RFC 6265 section 5.1.4)
+        val cookiePath = cookie.path.ifBlank { "/" }
+        val pathMatches = reqPath == cookiePath ||
+            cookiePath == "/" ||
+            (reqPath.startsWith(cookiePath) && (cookiePath.endsWith("/") || reqPath.getOrNull(cookiePath.length) == '/'))
+        if (!pathMatches) return false
+
+        val sameSitePolicy = cookie.sameSite.lowercase()
+        if (sameSitePolicy == "none" && (!cookie.secure || reqScheme != "https")) return false
+
+        val sameSiteWithTop = isSameSite(requestUrl, pageUrl)
+        if (!isForMainFrame) {
+            // Sub-resources and iframes: only attach on same-site OR SameSite=None; Secure
+            if (sameSiteWithTop) return true
+            return sameSitePolicy == "none" && cookie.secure && reqScheme == "https"
+        }
+
+        // Top-level main-frame navigation
+        if (sameSitePolicy == "strict") {
+            if (pageUrl.isNullOrBlank() || isInternalOrigin(pageUrl)) return true
+            return sameSiteWithTop
+        }
+        return true
+    }
+
+    /** Schemeful same-site check using registrable domain (eTLD+1 approximation) + scheme. */
+    fun isSameSite(urlA: String?, urlB: String?): Boolean {
+        if (urlA.isNullOrBlank() || urlB.isNullOrBlank()) return false
+        return try {
+            val a = URI(urlA)
+            val b = URI(urlB)
+            val schemeA = a.scheme?.lowercase() ?: return false
+            val schemeB = b.scheme?.lowercase() ?: return false
+            val hostA = a.host?.lowercase()?.trimEnd('.') ?: return false
+            val hostB = b.host?.lowercase()?.trimEnd('.') ?: return false
+            if (schemeA != schemeB) return false
+            registrableSite(hostA) == registrableSite(hostB)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun registrableSite(host: String): String {
+        if (host.contains(':') || host.all { it.isDigit() || it == '.' }) return host
+        val labels = host.split('.').filter { it.isNotEmpty() }
+        if (labels.size <= 2) return host
+        val lastTwo = "${labels[labels.size - 2]}.${labels[labels.size - 1]}"
+        val multiPartTlds = setOf("co.uk", "org.uk", "ac.uk", "com.au", "net.au", "co.jp", "co.nz", "com.br", "co.in")
+        return if (lastTwo in multiPartTlds && labels.size >= 3) {
+            "${labels[labels.size - 3]}.$lastTwo"
+        } else {
+            lastTwo
+        }
     }
 
     /** Splits a Cookie request header ("a=1; b=2") into ordered name/value pairs, skipping malformed parts. */
@@ -39,108 +235,44 @@ object CookieProtection {
         return lower.startsWith("elysium:") || lower.startsWith("https://elysium.local")
     }
 
-    fun isAllowedBridgeRequest(requestUrl: String, pageUrl: String?): Boolean {
-        if (pageUrl.isNullOrBlank()) return false
-        if (isInternalOrigin(pageUrl)) return true
+    /**
+     * F26: Strictly restrict ElysiumNative bridge requests to internal top-level pages
+     * (https://elysium.local / elysium:). Cross-origin iframes and all remote pages are blocked.
+     */
+    fun isAllowedBridgeRequest(requestUrl: String, pageUrl: String?, isMainFrame: Boolean = true): Boolean {
+        if (!isMainFrame) return false
+        if (!isInternalOrigin(pageUrl)) return false
         return try {
             val req = URI(requestUrl)
-            val page = URI(pageUrl)
             val reqScheme = req.scheme?.lowercase() ?: return false
-            val pageScheme = page.scheme?.lowercase() ?: return false
             if (reqScheme != "http" && reqScheme != "https") return false
-            val reqHost = req.host?.lowercase() ?: return false
-            val pageHost = page.host?.lowercase() ?: return false
-            val reqPort = effectivePort(reqScheme, req.port)
-            val pagePort = effectivePort(pageScheme, page.port)
-            reqScheme == pageScheme && reqHost == pageHost && reqPort == pagePort
+            !req.host.isNullOrBlank()
         } catch (_: Exception) {
             false
         }
     }
 
-    private fun effectivePort(scheme: String, port: Int): Int =
-        if (port > 0) port else if (scheme == "https") 443 else 80
-
     fun bridgeScript(): String = """
         (function() {
+          if (window.top !== window || location.origin !== 'https://elysium.local') return;
           if (window.__elysiumBridgeInstalled) return;
           window.__elysiumBridgeInstalled = true;
-          function sameOrigin(url) {
-            try {
-              var resolved = new URL(url, location.href);
-              return resolved.origin === location.origin;
-            } catch (e) {
-              return false;
-            }
-          }
-          function send(url, method, headers, body) {
-            var resolved = new URL(url, location.href).toString();
-            var raw = ElysiumNative.request(resolved, method || 'GET', JSON.stringify(headers || {}), body || '');
-            return JSON.parse(raw);
-          }
-          var origFetch = window.fetch;
-          if (origFetch) {
-            window.fetch = function(input, init) {
-              var url = typeof input === 'string' ? input : (input && input.url) || '';
-              var method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
-              if (method === 'GET' || method === 'HEAD' || !sameOrigin(url)) return origFetch.apply(this, arguments);
-              try {
-                var headers = {};
-                if (init && init.headers) {
-                  if (typeof init.headers.forEach === 'function') init.headers.forEach(function(v, k) { headers[k] = v; });
-                  else Object.assign(headers, init.headers);
-                }
-                var body = typeof (init && init.body) === 'string' ? init.body : '';
-                var result = send(url, method, headers, body);
-                return Promise.resolve(new Response(result.body, { status: result.status, headers: result.headers }));
-              } catch (err) {
-                return origFetch.apply(this, arguments);
-              }
-            };
-          }
-          var openXhr = XMLHttpRequest.prototype.open;
-          var sendXhr = XMLHttpRequest.prototype.send;
-          XMLHttpRequest.prototype.open = function(method, url) {
-            this.__elysiumMethod = (method || 'GET').toUpperCase();
-            this.__elysiumUrl = url;
-            return openXhr.apply(this, arguments);
-          };
-          XMLHttpRequest.prototype.send = function(body) {
-            if (!this.__elysiumMethod || this.__elysiumMethod === 'GET' || this.__elysiumMethod === 'HEAD' || !sameOrigin(this.__elysiumUrl)) {
-              return sendXhr.apply(this, arguments);
-            }
-            try {
-              var result = send(this.__elysiumUrl, this.__elysiumMethod, {}, typeof body === 'string' ? body : '');
-              Object.defineProperty(this, 'status', { value: result.status });
-              Object.defineProperty(this, 'responseText', { value: result.body });
-              Object.defineProperty(this, 'response', { value: result.body });
-              Object.defineProperty(this, 'readyState', { value: 4 });
-              if (typeof this.onreadystatechange === 'function') this.onreadystatechange();
-              if (typeof this.onload === 'function') this.onload();
-            } catch (err) {
-              return sendXhr.apply(this, arguments);
-            }
-          };
-          document.addEventListener('submit', function(event) {
-            var form = event.target;
-            if (!form || !form.action) return;
-            var method = (form.method || 'GET').toUpperCase();
-            if (method === 'GET' || !sameOrigin(form.action)) return;
-            event.preventDefault();
-            var body = new URLSearchParams(new FormData(form)).toString();
-            var result = send(form.action, method, { 'Content-Type': 'application/x-www-form-urlencoded' }, body);
-            document.open();
-            document.write(result.body);
-            document.close();
-          }, true);
         })();
     """.trimIndent()
 
-    fun requestJson(intercept: InterceptClient, url: String, method: String, headersJson: String, body: String, pageUrl: String): String {
-        if (!isAllowedBridgeRequest(url, pageUrl)) {
+    fun requestJson(
+        intercept: InterceptClient,
+        url: String,
+        method: String,
+        headersJson: String,
+        body: String,
+        pageUrl: String,
+        isMainFrame: Boolean = true,
+    ): String {
+        if (!isAllowedBridgeRequest(url, pageUrl, isMainFrame)) {
             return JSONObject()
                 .put("status", 403)
-                .put("body", "Cross-origin native bridge request blocked")
+                .put("body", "Untrusted or cross-origin native bridge request blocked")
                 .put("headers", JSONObject())
                 .toString()
         }
@@ -149,7 +281,7 @@ object CookieProtection {
             val parsed = JSONObject(headersJson)
             for (key in parsed.keys()) headers[key] = parsed.getString(key)
         }
-        val fetched = intercept.fetch(url, method, headers, pageUrl, body.toByteArray(Charsets.UTF_8))
+        val fetched = intercept.fetch(url, method, headers, pageUrl, body.toByteArray(Charsets.UTF_8), isForMainFrame = isMainFrame)
         sealAndClear(fetched.finalUrl.ifBlank { url })
         val out = JSONObject()
         out.put("status", fetched.status)

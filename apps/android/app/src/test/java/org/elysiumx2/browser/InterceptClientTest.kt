@@ -129,7 +129,8 @@ class InterceptClientTest {
     fun blocksCrossOriginNativeBridgeRequests() {
         assertFalse(CookieProtection.isAllowedBridgeRequest("https://bank.example/account", "https://evil.example/page"))
         assertFalse(CookieProtection.isAllowedBridgeRequest("https://bank.example:8443/api", "https://bank.example/page"))
-        assertTrue(CookieProtection.isAllowedBridgeRequest("https://bank.example/api", "https://bank.example/page"))
+        assertFalse(CookieProtection.isAllowedBridgeRequest("https://bank.example/api", "https://bank.example/page"))
+        assertFalse(CookieProtection.isAllowedBridgeRequest("https://any.example/page", "https://elysium.local/", isMainFrame = false))
         assertTrue(CookieProtection.isAllowedBridgeRequest("https://any.example/page", "elysium://search?q=test"))
         assertTrue(CookieProtection.isAllowedBridgeRequest("https://any.example/page", "https://elysium.local/"))
 

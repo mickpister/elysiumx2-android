@@ -47,6 +47,19 @@ object RedirectPolicy {
 
     fun isRedirectStatus(status: Int): Boolean = status in REDIRECT_CODES
 
+    fun isLoopbackOrLanHost(host: String?): Boolean {
+        val h = host?.trim()?.lowercase()?.removePrefix("[")?.removeSuffix("]") ?: return false
+        if (h == "localhost" || h == "::1" || h.endsWith(".local")) return true
+        if (h.startsWith("127.")) return true
+        if (h.startsWith("10.") || h.startsWith("192.168.") || h.startsWith("169.254.")) return true
+        if (h.startsWith("172.")) {
+            val second = h.split('.').getOrNull(1)?.toIntOrNull()
+            if (second != null && second in 16..31) return true
+        }
+        if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:")) return true
+        return false
+    }
+
     fun resolveLocation(currentUrl: String, location: String): String? {
         val trimmed = location.trim()
         if (trimmed.isEmpty()) return null
@@ -55,8 +68,14 @@ object RedirectPolicy {
         } catch (_: Exception) {
             return null
         }
-        val scheme = try { URI(resolved).scheme?.lowercase() } catch (_: Exception) { null }
+        val currentScheme = try { URI(currentUrl).scheme?.lowercase() } catch (_: Exception) { null }
+        val resolvedUri = try { URI(resolved) } catch (_: Exception) { return null }
+        val scheme = resolvedUri.scheme?.lowercase()
         if (scheme != "http" && scheme != "https") return null
+        // F27: Reject https -> http redirect downgrades on public hosts (allow loopback/LAN only)
+        if (currentScheme == "https" && scheme == "http" && !isLoopbackOrLanHost(resolvedUri.host)) {
+            return null
+        }
         return resolved
     }
 
@@ -133,7 +152,7 @@ class InterceptClient(engine: DnsEngine) {
         private const val WRAP_TTL_MS = 5 * 60 * 1000L
     }
 
-    fun fetch(url: String, method: String, headers: Map<String, String>, pageUrl: String?, body: ByteArray? = null): InterceptedResponse {
+    fun fetch(url: String, method: String, headers: Map<String, String>, pageUrl: String?, body: ByteArray? = null, isForMainFrame: Boolean = true): InterceptedResponse {
         var currentUrl = url
         var currentMethod = method.uppercase()
         var currentBody = body
@@ -143,9 +162,11 @@ class InterceptClient(engine: DnsEngine) {
             val host = HeaderSanitizer.hostOf(currentUrl)
             val existing = host?.let { PqcRuntime.sessions[it] }
             if (existing != null && existing.state == "ACTIVE" && existing.pkTls != null && existing.sid != null) {
-                val recalled = existing.cookies.mapNotNull { cookie ->
-                    existing.openCookie("https://$host", cookie.name, existing.pkTls!!, existing.sid!!)?.let { "${cookie.name}=$it" }
-                }
+                val recalled = existing.cookies
+                    .filter { CookieProtection.shouldSendCookie(it, currentUrl, pageUrl, isForMainFrame) }
+                    .mapNotNull { cookie ->
+                        existing.openCookie(cookie.origin, cookie.name, existing.pkTls!!, existing.sid!!)?.let { "${cookie.name}=$it" }
+                    }
                 if (recalled.isNotEmpty()) currentHeaders["Cookie"] = recalled.joinToString("; ")
             }
 
@@ -196,8 +217,8 @@ class InterceptClient(engine: DnsEngine) {
                     val session = PqcRuntime.bindOrigin(host, tlsVersion, pkTls, ssTls, allowRotation)
                     if (session.state == "ACTIVE") {
                         for (setCookie in response.headers("Set-Cookie")) {
-                            val pair = setCookie.substringBefore(";").split("=", limit = 2)
-                            if (pair.size == 2) session.sealCookie("https://$host", pair[0].trim(), pair[1].trim())
+                            val parsed = CookieProtection.parseSetCookie(setCookie, currentUrl)
+                            if (parsed != null) session.sealCookie("https://$host", parsed.name, parsed.value, parsed.attributes)
                         }
                         if (!isRedirect) {
                             val now = System.currentTimeMillis()
@@ -279,8 +300,8 @@ class InterceptClient(engine: DnsEngine) {
             val k = keys.next()
             val v = headersObj.optString(k)
             if (k.equals("set-cookie", true)) {
-                val pair = v.substringBefore(";").split("=", limit = 2)
-                if (pair.size == 2) PqcRuntime.sessions[host]?.sealCookie("https://$host", pair[0].trim(), pair[1].trim())
+                val parsed = CookieProtection.parseSetCookie(v, finalUrl)
+                if (parsed != null) PqcRuntime.sessions[host]?.sealCookie("https://$host", parsed.name, parsed.value, parsed.attributes)
                 continue
             }
             if (k.equals("content-type", true)) contentType = v
