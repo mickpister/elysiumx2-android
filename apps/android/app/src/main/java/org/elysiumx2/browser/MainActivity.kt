@@ -69,16 +69,7 @@ class MainActivity : AppCompatActivity() {
     private val searchGeneration = AtomicLong(0L)
     private val searchIndicatorState = SearchLoadingIndicatorState()
     private var searchSpinAnimator: android.animation.ObjectAnimator? = null
-    private val searchDotHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private var searchDotTick: Long = 0L
-    private val searchDotRunnable = object : Runnable {
-        override fun run() {
-            if (!searchIndicatorState.searching) return
-            searchDotTick += 1
-            renderSearchingDots()
-            searchDotHandler.postDelayed(this, SearchLoadingIndicator.DOT_TICK_MS)
-        }
-    }
+    private val searchDotAnimators = mutableListOf<android.animation.Animator>()
     private lateinit var vault: PasswordVault
     private var recoveredPassword: String = ""
     private var recoveredOrigin: String = ""
@@ -466,8 +457,7 @@ class MainActivity : AppCompatActivity() {
         toggleBtn.background = pillDrawable(elevated, border, 18f)
         findViewById<ImageButton>(R.id.menu).setColorFilter(text)
         findViewById<ImageButton>(R.id.reload).setColorFilter(muted)
-        findViewById<TextView>(R.id.searchingLabel).setTextColor(text)
-        if (searchIndicatorState.searching) renderSearchingDots()
+        for (id in searchingCaptionIds) findViewById<TextView>(id).setTextColor(text)
 
         findViewById<ScrollView>(R.id.vaultPanel).setBackgroundColor(surface)
         findViewById<TextView>(R.id.vaultStatus).setTextColor(text)
@@ -829,30 +819,45 @@ class MainActivity : AppCompatActivity() {
         webView.loadDataWithBaseURL("https://elysium.local/", InternalPages.render(url, shield, dns, core, darkMode, searchPrefs()), "text/html", "utf-8", url)
     }
 
-    // ---- Top-left eX² search-loading indicator (spinning icon + tiny alternating "searching...") ----
+    // ---- Top-left eX² search-loading indicator (spinning icon + tiny "crawling" with 3 bouncing dots) ----
 
-    private fun renderSearchingDots() {
-        val label = findViewById<TextView>(R.id.searchingLabel)
-        val mask = SearchLoadingIndicator.frameMask(searchDotTick)
-        val span = android.text.SpannableString(SearchLoadingIndicator.LABEL)
-        for (i in mask.indices) {
-            if (!mask[i]) {
-                span.setSpan(android.text.style.ForegroundColorSpan(Color.TRANSPARENT), i, i + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
+    private val searchingDotIds = intArrayOf(R.id.searchingDot1, R.id.searchingDot2, R.id.searchingDot3)
+    private val searchingCaptionIds = intArrayOf(R.id.searchingWord, R.id.searchingDot1, R.id.searchingDot2, R.id.searchingDot3)
+
+    private fun dotBounceAnimators(dot: TextView, delayMs: Long): List<android.animation.ObjectAnimator> {
+        val bounceUpPx = -SearchLoadingIndicator.DOT_BOUNCE_HEIGHT_DP * resources.displayMetrics.density
+        val bounce = android.animation.ObjectAnimator.ofFloat(dot, View.TRANSLATION_Y, 0f, bounceUpPx, 0f)
+        val pulse = android.animation.ObjectAnimator.ofFloat(
+            dot, View.ALPHA, SearchLoadingIndicator.DOT_ALPHA_MIN, SearchLoadingIndicator.DOT_ALPHA_MAX, SearchLoadingIndicator.DOT_ALPHA_MIN,
+        )
+        return listOf(bounce, pulse).onEach { animator ->
+            animator.duration = SearchLoadingIndicator.DOT_BOUNCE_DURATION_MS
+            animator.startDelay = delayMs
+            animator.repeatCount = android.animation.ValueAnimator.INFINITE
+            animator.repeatMode = android.animation.ValueAnimator.RESTART
+            animator.interpolator = android.view.animation.AccelerateDecelerateInterpolator()
         }
-        label.setText(span, TextView.BufferType.SPANNABLE)
     }
 
     private fun startSearchIndicator(generation: Long) {
         val icon = findViewById<ImageButton>(R.id.home)
-        val label = findViewById<TextView>(R.id.searchingLabel)
+        val label = findViewById<LinearLayout>(R.id.searchingLabel)
         searchIndicatorState.start(generation)
-        searchDotTick = 0L
-        renderSearchingDots()
         label.visibility = View.VISIBLE
         icon.contentDescription = "Searching"
-        searchDotHandler.removeCallbacks(searchDotRunnable)
-        searchDotHandler.postDelayed(searchDotRunnable, SearchLoadingIndicator.DOT_TICK_MS)
+        val dotsAlreadyBouncing = searchDotAnimators.isNotEmpty() && searchDotAnimators.all { it.isStarted }
+        if (!dotsAlreadyBouncing) {
+            stopDotAnimators()
+            for ((index, id) in searchingDotIds.withIndex()) {
+                val dot = findViewById<TextView>(id)
+                dot.translationY = 0f
+                dot.alpha = SearchLoadingIndicator.DOT_ALPHA_MIN
+                for (animator in dotBounceAnimators(dot, SearchLoadingIndicator.DOT_STAGGER_DELAYS_MS[index])) {
+                    searchDotAnimators.add(animator)
+                    animator.start()
+                }
+            }
+        }
         val running = searchSpinAnimator
         if (running == null || !running.isRunning) {
             searchSpinAnimator?.cancel()
@@ -877,24 +882,33 @@ class MainActivity : AppCompatActivity() {
         stopSearchIndicatorViews()
     }
 
+    private fun stopDotAnimators() {
+        for (animator in searchDotAnimators) {
+            animator.cancel()
+        }
+        searchDotAnimators.clear()
+        for (id in searchingDotIds) {
+            findViewById<TextView>(id).apply {
+                translationY = 0f
+                alpha = 1f
+            }
+        }
+    }
+
     private fun stopSearchIndicatorViews() {
-        searchDotHandler.removeCallbacks(searchDotRunnable)
+        stopDotAnimators()
         searchSpinAnimator?.cancel()
         searchSpinAnimator = null
         findViewById<ImageButton>(R.id.home).apply {
             rotation = 0f
             contentDescription = "Home"
         }
-        findViewById<TextView>(R.id.searchingLabel).apply {
-            text = SearchLoadingIndicator.LABEL
-            visibility = View.INVISIBLE
-        }
-        searchDotTick = 0L
+        findViewById<LinearLayout>(R.id.searchingLabel).visibility = View.INVISIBLE
     }
 
     override fun onDestroy() {
         stopSearchIndicator()
-        searchDotHandler.removeCallbacksAndMessages(null)
+        stopDotAnimators()
         super.onDestroy()
     }
 

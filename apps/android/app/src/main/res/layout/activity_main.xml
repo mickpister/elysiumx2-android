@@ -31,19 +31,22 @@
                 android:clipChildren="false"
                 android:clipToPadding="false">
 
+                <!-- Column is wider than the 36dp slot and centered, so the caption is measured with room to spare. -->
                 <LinearLayout
                     android:id="@+id/homeIndicatorColumn"
-                    android:layout_width="match_parent"
+                    android:layout_width="56dp"
                     android:layout_height="match_parent"
+                    android:layout_gravity="center_horizontal"
                     android:clipChildren="false"
                     android:clipToPadding="false"
                     android:gravity="center_horizontal"
+                    android:minWidth="46dp"
                     android:orientation="vertical">
 
-                    <!-- Invisible mirror of the label keeps the eX² icon vertically centered (no layout jump). -->
-                    <TextView
+                    <!-- Invisible spacer keeps the eX² icon vertically centered (no layout jump). -->
+                    <View
                         android:id="@+id/searchingLabelSpacer"
-                        android:layout_width="48dp"
+                        android:layout_width="match_parent"
                         android:layout_height="0dp"
                         android:layout_weight="1"
                         android:importantForAccessibility="no"
@@ -60,25 +63,75 @@
                         android:src="@mipmap/ic_launcher_foreground"/>
 
                     <FrameLayout
-                        android:layout_width="48dp"
+                        android:layout_width="match_parent"
                         android:layout_height="0dp"
                         android:layout_weight="1"
-                        android:clipChildren="false">
+                        android:clipChildren="false"
+                        android:clipToPadding="false">
 
-                        <TextView
+                        <LinearLayout
                             android:id="@+id/searchingLabel"
-                            android:layout_width="48dp"
+                            android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_gravity="top|center_horizontal"
-                            android:layout_marginTop="0dp"
-                            android:gravity="center"
-                            android:includeFontPadding="false"
-                            android:maxLines="1"
-                            android:singleLine="true"
-                            android:text="searching..."
-                            android:textColor="#E8EAED"
-                            android:textSize="8sp"
-                            android:visibility="invisible"/>
+                            android:clipChildren="false"
+                            android:clipToPadding="false"
+                            android:gravity="bottom|center_horizontal"
+                            android:orientation="horizontal"
+                            android:visibility="invisible">
+
+                            <TextView
+                                android:id="@+id/searchingWord"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="none"
+                                android:includeFontPadding="false"
+                                android:maxLines="1"
+                                android:padding="0dp"
+                                android:singleLine="true"
+                                android:text="crawling"
+                                android:textColor="#E8EAED"
+                                android:textSize="7sp"/>
+
+                            <TextView
+                                android:id="@+id/searchingDot1"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="none"
+                                android:includeFontPadding="false"
+                                android:maxLines="1"
+                                android:padding="0dp"
+                                android:singleLine="true"
+                                android:text="."
+                                android:textColor="#E8EAED"
+                                android:textSize="7sp"/>
+
+                            <TextView
+                                android:id="@+id/searchingDot2"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="none"
+                                android:includeFontPadding="false"
+                                android:maxLines="1"
+                                android:padding="0dp"
+                                android:singleLine="true"
+                                android:text="."
+                                android:textColor="#E8EAED"
+                                android:textSize="7sp"/>
+
+                            <TextView
+                                android:id="@+id/searchingDot3"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="none"
+                                android:includeFontPadding="false"
+                                android:maxLines="1"
+                                android:padding="0dp"
+                                android:singleLine="true"
+                                android:text="."
+                                android:textColor="#E8EAED"
+                                android:textSize="7sp"/>
+                        </LinearLayout>
                     </FrameLayout>
                 </LinearLayout>
             </FrameLayout>

@@ -149,7 +149,7 @@ class Phase2OptimizationsTest {
         assertTrue("Must have menuDevMode button", xml.contains("android:id=\"@+id/menuDevMode\""))
         assertFalse("Vault buttons must not have fixed 34dp height", xml.contains("android:layout_height=\"34dp\""))
         assertFalse("RPP buttons must not have fixed 32dp height", xml.contains("android:layout_height=\"32dp\""))
-        assertFalse("Menu rows must not use ellipsize=none", xml.contains("android:ellipsize=\"none\""))
+        assertFalse("Menu rows must not use ellipsize=none", Regex("<Button[^>]*>").findAll(xml).any { it.value.contains("android:ellipsize=\"none\"") })
     }
 
     @Test

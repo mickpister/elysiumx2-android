@@ -2,15 +2,35 @@ package org.elysiumx2.browser
 
 /**
  * Pure (JVM-testable) model for the top-left eX² search-loading indicator:
- * which navigations count as an active search, the alternating dot frames of the
- * tiny "searching..." label, and the searching/idle state transitions.
+ * which navigations count as an active search, the tiny "crawling" caption with
+ * three rapidly bouncing dots, and the searching/idle state transitions.
  */
 object SearchLoadingIndicator {
-    const val LABEL = "searching..."
+    /** Caption word shown under the spinning eX² icon. */
+    const val LABEL_WORD = "crawling"
+    const val LABEL = "crawling..."
     const val DOT_COUNT = 3
-    const val DOT_TICK_MS = 320L
+
+    /** Caption text size in sp: small but crisp and legible. */
+    const val LABEL_TEXT_SIZE_SP = 7f
+
+    /** Minimum horizontal room (dp) the caption column must offer so "crawling..." never truncates. */
+    const val CAPTION_MIN_WIDTH_DP = 46f
+
     const val SPIN_DURATION_MS = 680L
-    private const val PREFIX = "searching"
+
+    /** One full bounce/pulse cycle of a single dot. */
+    const val DOT_BOUNCE_DURATION_MS = 480L
+
+    /** Start offsets for dot 1, dot 2 and dot 3 so the bounce travels left to right. */
+    val DOT_STAGGER_DELAYS_MS = longArrayOf(0L, 120L, 240L)
+
+    /** Peak upward travel of a bouncing dot, in dp. */
+    const val DOT_BOUNCE_HEIGHT_DP = 2.5f
+
+    /** Alpha pulse range for each dot. */
+    const val DOT_ALPHA_MIN = 0.25f
+    const val DOT_ALPHA_MAX = 1f
 
     /** True when [url] is an ElysiumX² results page with a non-blank query (Organic or Web Compare, any page). */
     fun isSearchRequest(url: String): Boolean =
@@ -20,29 +40,25 @@ object SearchLoadingIndicator {
     fun tabOf(url: String): String =
         UriQuery.param(url, "tab").lowercase().takeIf { it == "compare" } ?: "organic"
 
-    /** Number of visible dots for animation [tick]: 1, 2, 3, 1, 2, 3, ... */
-    fun visibleDots(tick: Long): Int {
-        val t = if (tick < 0) 0L else tick
-        return (t % DOT_COUNT).toInt() + 1
-    }
-
     /**
-     * Per-character visibility mask for [LABEL] at [tick]. The prefix "searching" and the first
-     * dot are always visible; trailing dots toggle so the word never shifts horizontally.
+     * Eased 0 -> 1 -> 0 wave for a dot at [elapsedMs] since the caption started (AccelerateDecelerate shape).
+     * Used to verify the stagger: the three dots peak at different times.
      */
-    fun frameMask(tick: Long): BooleanArray {
-        val visible = visibleDots(tick)
-        return BooleanArray(LABEL.length) { i ->
-            val dotIndex = i - PREFIX.length // 0..2 for the three dots, negative for the word
-            dotIndex < visible
-        }
+    fun dotWave(dotIndex: Int, elapsedMs: Long): Float {
+        val delay = DOT_STAGGER_DELAYS_MS[dotIndex]
+        val t = elapsedMs - delay
+        if (t < 0L) return 0f
+        val phase = (t % DOT_BOUNCE_DURATION_MS).toFloat() / DOT_BOUNCE_DURATION_MS.toFloat()
+        return ((1.0 - Math.cos(2.0 * Math.PI * phase)) / 2.0).toFloat()
     }
 
-    /** Debug/text rendering of the frame with hidden dots replaced by spaces (same width). */
-    fun frameText(tick: Long): String {
-        val mask = frameMask(tick)
-        return String(CharArray(LABEL.length) { i -> if (mask[i]) LABEL[i] else ' ' })
-    }
+    /** Vertical offset (dp, negative = up) of a dot at [elapsedMs]. */
+    fun dotTranslationYDp(dotIndex: Int, elapsedMs: Long): Float =
+        -DOT_BOUNCE_HEIGHT_DP * dotWave(dotIndex, elapsedMs)
+
+    /** Alpha of a dot at [elapsedMs]. */
+    fun dotAlpha(dotIndex: Int, elapsedMs: Long): Float =
+        DOT_ALPHA_MIN + (DOT_ALPHA_MAX - DOT_ALPHA_MIN) * dotWave(dotIndex, elapsedMs)
 }
 
 /** Tracks whether the indicator is searching and which navigation generation owns it. */
