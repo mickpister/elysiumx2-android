@@ -55,6 +55,7 @@ object InternalPages {
             url.contains("elysium://wiki") -> wikiBody(url, core)
             url.contains("elysium://gopher") -> gopherBody(url, core)
             url.contains("elysium://model") -> modelBody(core)
+            url.contains("elysium://dnis") -> return org.elysiumx2.browser.dnis.DnisPages.renderOnboarding(darkMode)
             url.contains("elysium://dns") -> dnsBody(dns)
             url.contains("elysium://shield") -> shieldBody()
             url.contains("elysium://pqc") || url.contains("elysium://security") -> pqcBody()

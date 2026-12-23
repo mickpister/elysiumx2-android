@@ -10,6 +10,7 @@
 - **15-Resolver Multi-DNS & Shield:** Intercepts GET and HEAD requests with OkHttp, resolves hosts across 15 public DNS resolvers simultaneously, blocks ad/tracker domains at the network layer, and strips `X-Client-Data` and cross-origin `Referer` headers before egress.
 - **Hardened WebView & Credential Isolation:** Strictly isolates the internal native bridge to `https://elysium.local`, enforces `SameSite`, `Secure`, `Path`, `Domain`, and `HttpOnly` on PQC-sealed cookies, blocks `https` → `http` redirect downgrades on public hosts, disables file/content/mixed-content WebView access, and binds password vault autofill to exact HTTPS origins.
 - **URL-Bound Password Vault:** Stores site passwords encrypted and isolated from TLS session keys, sealed cookies, and sync keys, with exact HTTPS origin verification before autofill.
+- **Optional DNIS Distributed Address Network ID & BusyBox Container (Additive):** Resolve pure distributed network IDs (`<label>.<14-char-Base58-ID>`) over `https://`, `gopher://`, `elysium-irc://`, and `dnis://`, verified locally by the internal High-Level ZK-TLS Green / Amber / Red padlock against the dual-matched PCHMessageStart and the offline Dec 23, 2026 Genesis Anchor. An optional DNIS daemon (off by default) uses a zero-IP-leak intermittent reconnect protocol that fails closed with no clearnet fallback, and the `elysium://dnis` page (⋮ menu → DNIS & BusyBox Container) guides a 6-step onboarding through the network-wide token, self-unique name registration, signed container import, the localhost BusyBox SSH credential pack (including a Termux ProxyCommand), and a ready-to-paste flavor install command. See [mickpister/elysiumx2-dnis-container](https://github.com/mickpister/elysiumx2-dnis-container).
 
 ## Internal Browser Pages
 
@@ -22,6 +23,7 @@
 - `elysium://pqc` — Post-quantum connection & lock inspector
 - `elysium://cookies` — Sealed cookie vault inspector
 - `elysium://model` — Live 1+5+55+2 execution trace (Developer Mode)
+- `elysium://dnis` — Optional DNIS daemon, Genesis Anchor, guided 6-step BusyBox onboarding & SSH credential pack
 
 ## Building & Testing (Android)
 

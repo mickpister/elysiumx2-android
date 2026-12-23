@@ -1,0 +1,158 @@
+package org.elysiumx2.browser.dnis
+
+/** HTML for the guided DNIS onboarding page and fail-closed distributed-address pages. */
+object DnisPages {
+    fun escape(s: String): String = s
+        .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("\"", "&quot;").replace("'", "&#39;")
+
+    private fun shell(title: String, body: String, darkMode: Boolean): String {
+        val bg = if (darkMode) "#121316" else "#FFFFFF"
+        val surface = if (darkMode) "#1E1F24" else "#F8F9FA"
+        val border = if (darkMode) "#2D3039" else "#E2E5E9"
+        val text = if (darkMode) "#F1F3F5" else "#202124"
+        val muted = if (darkMode) "#9AA0A6" else "#5F6368"
+        val accent = if (darkMode) "#8AB4F8" else "#1A73E8"
+        return """<!doctype html>
+<html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><meta name="referrer" content="no-referrer"/><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action elysium:"/>
+<title>@@TITLE@@ · ElysiumX² Browser</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:@@BG@@;color:@@TEXT@@;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.5;font-size:14px}
+a{color:@@ACCENT@@;text-decoration:none}
+main{max-width:860px;margin:0 auto;padding:8px 14px 32px}
+h1{font-size:18px;margin:12px 0}
+.card{background:@@SURFACE@@;border:1px solid @@BORDER@@;border-radius:10px;padding:12px 14px;margin-bottom:10px}
+.card h2{margin:0 0 6px;font-size:15px}
+.muted{color:@@MUTED@@}
+pre{font-family:monospace;font-size:12px;white-space:pre-wrap;word-break:break-all;background:@@BG@@;border:1px solid @@BORDER@@;border-radius:8px;padding:8px;margin:6px 0}
+.btn{display:inline-block;padding:7px 14px;border-radius:999px;font-size:13px;font-weight:600;background:@@ACCENT@@;color:#121316;border:1px solid @@BORDER@@;margin:3px 4px 3px 0}
+.btn.off{background:@@SURFACE@@;color:@@TEXT@@}
+input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;background:@@BG@@;color:@@TEXT@@;font-size:14px;margin:3px 4px 3px 0}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
+.err{color:#C62828}
+.done{color:#1F8A3B;font-weight:600}
+</style></head><body><main><h1>@@TITLE@@</h1>@@BODY@@</main></body></html>"""
+            .replace("@@TITLE@@", escape(title)).replace("@@BG@@", bg).replace("@@TEXT@@", text)
+            .replace("@@ACCENT@@", accent).replace("@@SURFACE@@", surface).replace("@@BORDER@@", border)
+            .replace("@@MUTED@@", muted).replace("@@BODY@@", body)
+    }
+
+    private fun stepBadge(step: Int): String =
+        if (DnisRuntime.completedStep >= step) "<span class='done'>✓ complete</span>" else "<span class='muted'>pending</span>"
+
+    fun renderOnboarding(darkMode: Boolean): String {
+        val rt = DnisRuntime
+        val status = rt.daemonStatus()
+        val o = rt.onboarding
+        val sb = StringBuilder()
+        sb.append("<p class='muted'>Optional Distributed Address Network ID (DNIS) hosting with the internal High-Level ZK-TLS Green Padlock. Additive to normal web surfing, the PQC overlay, Certbot lock tiers, and the password vault. Works with zero persistent network nodes.</p>")
+        rt.lastError?.let { sb.append("<div class='card err'>" + escape(it) + "</div>") }
+
+        val g = DnisGenesis.canonical
+        sb.append("<div class='card'><h2>Genesis Anchor · Dec 23, 2026</h2>")
+        sb.append("<p>" + escape(DnisGenesis.GENESIS_STATEMENT) + "</p>")
+        sb.append("<p class='muted'>Genesis Anchor</p><pre>" + g.genesisAnchorHex + "</pre>")
+        sb.append("<p class='muted'>Merkle Genesis Root (Leaf 0)</p><pre>" + g.merkleGenesisRootHex + "</pre>")
+        sb.append("<p>" + (if (DnisGenesis.verifyCanonicalConstants()) "<span class='done'>✓ Verified offline</span>" else "<span class='err'>Genesis mismatch</span>") + "</p></div>")
+
+        sb.append("<div class='card'><h2>Step 1 · Optional DNIS Daemon " + stepBadge(1) + "</h2>")
+        sb.append("<p>" + escape(status.message) + "</p>")
+        sb.append("<p>Daemon: <strong>" + (if (rt.daemonEnabled) "ON" else "OFF (default)") + "</strong> · Live: <strong>" + (if (status.running) "confirmed running" else "not running") + "</strong> · Clearnet IP fallback: <strong>disabled</strong></p>")
+        if (rt.daemonEnabled) sb.append("<a class='btn off' href='elysium://dnis?action=daemon&amp;enabled=0'>Turn DNIS daemon off</a>")
+        else sb.append("<a class='btn' href='elysium://dnis?action=daemon&amp;enabled=1'>Turn DNIS daemon on</a>")
+        sb.append("</div>")
+
+        sb.append("<div class='card'><h2>Step 2 · Network-Wide Token (Browser Handshake Certificate) " + stepBadge(2) + "</h2>")
+        if (o != null) {
+            val b = o.step2NetworkToken.certificate
+            sb.append("<p>BHC ID: <code>" + escape(b.bhcId) + "</code></p><p class='muted'>Bound to PCHMessageStart (PCH_GLOBAL)</p><pre>" + b.pchGlobalHex + "</pre>")
+            sb.append("<p class='muted'>Private keys stay inside this browser and never enter the container.</p>")
+        } else {
+            sb.append("<p class='muted'>The network-wide token is minted inside the browser when you register a name in Step 3.</p>")
+            sb.append("<a class='btn" + (if (rt.daemonEnabled) "" else " off") + "' href='elysium://dnis?action=token'>Prepare network-wide token</a>")
+        }
+        sb.append("</div>")
+
+        sb.append("<div class='card'><h2>Step 3 · Cryptographic DNIS Name Registration " + stepBadge(3) + "</h2>")
+        sb.append("<p class='muted'>Your full address <code>&lt;label&gt;.&lt;14-char-Base58-ID&gt;</code> is bound to your keys, proof-of-work, and PCHMessageStart, so it is self-unique. There is no central or persistent registry to query.</p>")
+        sb.append("<form action='elysium://dnis' method='get'><input type='hidden' name='action' value='register'/>")
+        sb.append("<input name='label' placeholder='name label, e.g. johnsmith' maxlength='32' value='" + escape(o?.distributedId?.substringBefore(".") ?: "") + "'/>")
+        sb.append("<select name='tier'>" + listOf(150, 250, 500).joinToString("") { "<option value='" + it + "'" + (if (it == rt.selectedTierMb) " selected" else "") + ">" + it + " MB</option>" } + "</select>")
+        sb.append("<button class='btn' type='submit'>Register cryptographic name</button></form>")
+        if (o != null) {
+            sb.append("<p>Distributed Address Network ID: <strong>" + escape(o.distributedId) + "</strong></p>")
+            sb.append("<p class='muted'>IC_container (512-bit)</p><pre>" + o.icFingerprintHex + "</pre>")
+            sb.append("<p>Central registry queried: <strong>no</strong> · Persistent nodes required: <strong>no</strong></p>")
+            val pad = DnisZkTls.verifyHighLevelZkTlsCert(o.certificate, o.distributedId, o.rollup)
+            sb.append("<p>Internal High-Level ZK-TLS padlock: " + padlockHtml(pad.lockState) + " <span class='muted'>" + escape(pad.reason) + "</span></p>")
+        }
+        sb.append("</div>")
+
+        sb.append("<div class='card'><h2>Step 4 · Import elysiumx2-dnis-container " + stepBadge(4) + "</h2>")
+        if (o != null) {
+            val d = o.step4ImportDescriptor
+            sb.append("<p>Repository: <a href='" + d.repositoryUrl + "'>" + d.repository + "</a> · branch <code>" + d.branch + "</code></p>")
+            sb.append("<p class='muted'>Signed import descriptor digest</p><pre>" + d.descriptorDigestHex + "</pre>")
+            sb.append("<p>Signature valid: <strong>" + (if (DnisOnboarding.verifyImportDescriptor(d, o.step2NetworkToken.certificate)) "yes" else "no") + "</strong></p>")
+            sb.append("<a class='btn' href='elysium://dnis?action=import'>Confirm signed container import</a>")
+        } else sb.append("<p class='muted'>Available after Step 3.</p>")
+        sb.append("</div>")
+
+        sb.append("<div class='card'><h2>Step 5 · BusyBox localhost SSH Credential Pack " + stepBadge(5) + "</h2>")
+        if (o != null) {
+            val c = o.step5BusyBoxSshCredentials
+            val card = c.nameCard
+            sb.append("<p>Container Name Card: <strong>" + escape(card.containerHandle) + "</strong> · " + escape(card.distributedId) + " · IC " + escape(card.icShortFingerprint) + " · " + card.tierMb + " MB</p>")
+            sb.append("<p>Endpoint: <code>" + escape(card.localhostEndpoint) + "</code> (localhost only, key-only, password auth disabled)</p>")
+            sb.append("<p class='muted'>Pinned BusyBox host key fingerprint</p><pre>" + escape(c.pinnedHostKeyFingerprint) + "</pre>")
+            sb.append("<p class='muted'>Ed25519 client public key</p><pre>" + escape(c.clientPublicKeyPem) + "</pre>")
+            sb.append("<p class='muted'>Ed25519 client private key (keep private)</p><pre>" + escape(c.clientPrivateKeyPem) + "</pre>")
+            sb.append("<p class='muted'>SSH config (" + escape(c.binding.configFilePath) + ")</p><pre>" + escape(c.sshConfigSnippet) + "</pre>")
+            sb.append("<p class='muted'>Connect</p><pre>" + escape(card.sshCommand) + "</pre>")
+            sb.append("<p class='muted'>Termux ProxyCommand</p><pre>" + escape(card.termuxCommand) + "</pre>")
+            sb.append("<a class='btn' href='elysium://dnis?action=ssh'>Confirm SSH credential pack saved</a>")
+        } else sb.append("<p class='muted'>Available after Step 3.</p>")
+        sb.append("</div>")
+
+        sb.append("<div class='card'><h2>Step 6 · Install Your Linux Flavor inside BusyBox SSH " + stepBadge(6) + "</h2>")
+        sb.append("<p>" + DnisOnboarding.FLAVOR_ALIASES.joinToString("") { f -> "<a class='btn" + (if (f == rt.selectedFlavor) "" else " off") + "' href='elysium://dnis?action=flavor&amp;flavor=" + f + "'>" + f + "</a>" } + "</p>")
+        val cmd = DnisOnboarding.buildElysiumInstallCommand(rt.selectedFlavor)
+        sb.append("<p class='muted'>Copy and paste inside the BusyBox SSH shell:</p><pre>" + escape(cmd.command) + "</pre></div>")
+
+        sb.append("<div class='card'><h2>Zero-IP-Leak Intermittent Reconnect</h2>")
+        sb.append("<p>Reconnect state: <strong>" + rt.reconnect.getState().name + "</strong> · epoch " + rt.reconnect.getCurrentEpoch() + "</p>")
+        rt.lastReconnect?.let { r ->
+            sb.append("<p class='muted'>" + escape(r.stateHistory.joinToString(" → ") { it.name }) + "</p>")
+            sb.append("<p>" + escape(r.reason) + "</p>")
+            sb.append("<p class='muted'>Sockets opened before local validation: " + r.socketsOpenedBeforeValidation + " · clearnet probes: " + r.clearnetProbesAttempted + " · clearnet fallback: " + r.clearnetFallbackUsed + (if (r.backoffMs > 0) " · next backoff " + r.backoffMs + " ms" else "") + "</p>")
+            r.localhostSsh?.let { sb.append("<p class='muted'>Rebound BusyBox SSH: " + it.bindHost + ":" + it.port + " · synthetic bridge " + escape(r.syntheticIpv4 ?: "") + "</p>") }
+        }
+        if (o != null) {
+            sb.append("<a class='btn off' href='elysium://dnis?action=idle'>Simulate idle / offline</a>")
+            sb.append("<a class='btn' href='elysium://dnis?action=reconnect&amp;peers=0'>Resume (solo)</a>")
+            sb.append("<a class='btn' href='elysium://dnis?action=reconnect&amp;peers=3'>Resume (peers online)</a>")
+        }
+        sb.append("</div>")
+        sb.append("<p><a class='btn off' href='elysium://dnis?action=reset'>Reset DNIS onboarding</a> · <a href='https://github.com/mickpister/elysiumx2-dnis-container'>DNIS container repository</a></p>")
+        return shell("DNIS & BusyBox Container", sb.toString(), darkMode)
+    }
+
+    fun padlockHtml(state: String): String {
+        val color = when (state) { "green" -> "#1F8A3B"; "amber" -> "#C47B00"; else -> "#C62828" }
+        return "<span class='dot' style='background:" + color + "'></span><strong style='color:" + color + "'>" + state.uppercase() + " padlock</strong>"
+    }
+
+    /** Fail-closed page for a distributed address (never falls back to clearnet DNS/IP). */
+    fun renderDistributedAddress(parsed: ParsedDistributedAddress, pad: PadlockVerificationResult, darkMode: Boolean): String {
+        val sb = StringBuilder()
+        sb.append("<div class='card'><h2>" + escape(parsed.navigationUrl) + "</h2>")
+        sb.append("<p>" + padlockHtml(pad.lockState) + "</p>")
+        sb.append("<p>" + escape(pad.reason) + "</p>")
+        sb.append("<p class='muted'>Scheme: " + escape(parsed.scheme) + " · Label: " + escape(parsed.label) + " · Base58 ID: " + escape(parsed.nodeIdB58) + "</p>")
+        if (pad.icFingerprint.isNotEmpty()) sb.append("<p class='muted'>IC_container</p><pre>" + escape(pad.icFingerprint) + "</pre>")
+        sb.append("<p class='muted'>Pure distributed network ID: no ICANN TLD, no external certificate authority, no clearnet DNS or IP lookup.</p></div>")
+        sb.append("<p><a class='btn' href='elysium://dnis'>Open DNIS &amp; BusyBox onboarding</a></p>")
+        return shell("DNIS Distributed Address", sb.toString(), darkMode)
+    }
+}

@@ -55,6 +55,9 @@ object Address {
         if (input.isEmpty()) return "elysium://newtab"
         if (isBlockedScheme(input)) return "elysium://newtab"
 
+        // Additive DNIS: pure distributed network IDs <label>.<14-char-Base58-ID> (bare, https://, gopher://, elysium-irc://, dnis://)
+        org.elysiumx2.browser.dnis.DnisAddress.parse(input)?.let { return it.navigationUrl }
+
         val lower = input.lowercase()
         if (lower.startsWith("elysium:")) return "elysium:" + input.substring(8)
         if (lower.startsWith("https://")) return "https://" + normalizeAuthorityUnicode(input.substring(8))

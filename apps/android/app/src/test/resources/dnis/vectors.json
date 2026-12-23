@@ -1,0 +1,228 @@
+{
+  "genesis": {
+    "statement": "The Times 23/Dec/2026 UK's tech and law sectors boom on AI — while cutting 34,000 jobs",
+    "pchGlobalHex": "72d177f4887881f4f1def8628d7cd92978cda165ba22e1364d317f93f0647e03",
+    "h1Hex": "d7712e85acc1787fee69e09c009871c328d8fd75f550c920fedfc1d79d56459c831da67a0e71f1766eb0229b9861453d06e4b8f4a84f882598029e5b6b7efc08",
+    "genesisAnchorHex": "758f9ff3fe21303b1648d8915d4a2d53df997897338aa77034feeaee24fc3d166fedd5823dcb4eb2772636e42dd62de6bf8145316a6b7509821cae5120a76adf",
+    "merkleGenesisRootHex": "244c56e91ed646f48a0dc4e945d8cfd1c68ea9e67f1ba660d71028a6c1709eae"
+  },
+  "bhc": {
+    "version": 1,
+    "bhcId": "CvFr1ekN5nuJXFeJpoh5Bm",
+    "issuedAt": 1798050722813,
+    "expiresAt": 1829586722813,
+    "swarmName": "elysiumx2-dnis-mainnet",
+    "pchGlobalHex": "72d177f4887881f4f1def8628d7cd92978cda165ba22e1364d317f93f0647e03",
+    "networkMetricHex": "f957d6a73432957c3cc6927106fd083f3e0f490534b7670f7dda076e177c8cdf",
+    "suiteId": "0x0001-ed25519-mldsa65",
+    "classicalPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAILYf3ZiEAfRz/Sd7wsP3oV6p5l5qGhhW9oxV1FD/zd0=\n-----END PUBLIC KEY-----\n",
+    "pqcPublicKeyHex": "cd71973a8a5bf315749aa3dba3e301f818bedf6e1918c97526fc8f793275eead",
+    "offlineRecoveryCommitmentHex": "efc9ee1a390f5f15ad961130b91e10996795a2ef9ce65ea61dedd2403c63bdf6",
+    "selfSignature": {
+      "suiteId": "0x0001-ed25519-mldsa65",
+      "classicalSigBase64": "RimWheO4CrUQsUfrmjAnvbkPa+XtYyq2CnANKYViWV1Ui1dhtWoBuCYoos8lUmICFwCPnQwalwKIS1YvSblCDw==",
+      "pqcTranscriptTagHex": "16fbca2c8b9e10165d4ce83629e71b2d2cf48cca8420509c03733017097089a7",
+      "pqcPublicKeyHex": "cd71973a8a5bf315749aa3dba3e301f818bedf6e1918c97526fc8f793275eead"
+    }
+  },
+  "bhcVerify": {
+    "valid": true,
+    "reason": "BHC verified"
+  },
+  "ceremony": {
+    "label": "johnsmith",
+    "nodeIdB58": "LQnLxY4H7MCYfH",
+    "distributedId": "johnsmith.LQnLxY4H7MCYfH",
+    "icFingerprintHex": "f6c7cc87014c994ba6478a7dd660a9533706dd83b49cbb0c8b441bf47d8213a2857f974272812a2e9625ca79d8e1ebc591a1760726a91bc6342aaab87ebc2f86",
+    "powNonce": 911,
+    "powDifficultyBits": 8,
+    "powDigestHex": "00f55b5d82d5bc571b8cd05602b2a97c79baac03652f3ca1c5a2a6572e31c053",
+    "blindedOwnerHandleHex": "a4ad272088b2a7ddf56dab1a052d867252951b70f9fdc1e8f502aae76576cea9",
+    "containerPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAITE5DLMPPI4BkgjeZEYcUHs/JqpFSk2mTCLSyKGhfYA=\n-----END PUBLIC KEY-----\n",
+    "containerPqcPublicKeyHex": "b0b150c05a29f402822ba9c6d574d7eadf1e5f2e0205a386b184e8c71fea30f1",
+    "csrChallengeHex": "ca0fcd963d23222378acd870b48beac5d00054bba2e06cc2fb26b7f311bf8d66",
+    "csrSignature": {
+      "suiteId": "0x0001-ed25519-mldsa65",
+      "classicalSigBase64": "mX07V8BI2W8Z9qz9MIxUFNmpcg4vgPeHvlDLbgb4pONOcHIZ5Lw9BRSx7uoOMqjKnLN3Q9Vchg1ICSHXOQBaDg==",
+      "pqcTranscriptTagHex": "ecf6f44da43e6f55def253bb9e7e5faf03e9dcd6ec0bb658cfa45d8eee746ed3",
+      "pqcPublicKeyHex": "b0b150c05a29f402822ba9c6d574d7eadf1e5f2e0205a386b184e8c71fea30f1"
+    },
+    "pchGlobalHex": "72d177f4887881f4b44255fd897cd92978cda165ba22e1364d317f93b5f8d39c",
+    "pchNameHex": "914cc2a81cb455f9deb751c7cdbaa46399af8ea5f761c1a56b2b27906f501c10",
+    "dualBindHex": "58ac4ebab61864099c1857b2eb599e5fda8297edec38c1142f9413385fc353b8"
+  },
+  "delegation": {
+    "version": 1,
+    "distributedId": "johnsmith.LQnLxY4H7MCYfH",
+    "icFingerprintHex": "f6c7cc87014c994ba6478a7dd660a9533706dd83b49cbb0c8b441bf47d8213a2857f974272812a2e9625ca79d8e1ebc591a1760726a91bc6342aaab87ebc2f86",
+    "blindedOwnerHandleHex": "a4ad272088b2a7ddf56dab1a052d867252951b70f9fdc1e8f502aae76576cea9",
+    "bhcId": "CvFr1ekN5nuJXFeJpoh5Bm",
+    "delegatedAt": 1798050722825,
+    "delegationCommitmentHex": "1a881ec1c80136bc0f3ae2df79e37fff6814ec50c822cb120d3ad0eb7a50d21a",
+    "ownerSignature": {
+      "suiteId": "0x0001-ed25519-mldsa65",
+      "classicalSigBase64": "s2xMfOPAtdQgS9jQ3/8WtL7EOHsXkL4YC7M2/AFK3dGZGket4s+Tq8JlXTrJPSfCWEoe+C9Ja/oTkTMxKqQGCQ==",
+      "pqcTranscriptTagHex": "cf9ed022aff2610a207b764947535f79e181249c773cc4fc18e8376aa99595ba",
+      "pqcPublicKeyHex": "cd71973a8a5bf315749aa3dba3e301f818bedf6e1918c97526fc8f793275eead"
+    }
+  },
+  "zkProof": {
+    "version": 1,
+    "epochNumber": 1,
+    "epochRootHex": "fbe9a7e1924bbf559cd9ec51e2f4c98ebe242c9f31b24418db11e7d3e0df89fe",
+    "distributedId": "johnsmith.LQnLxY4H7MCYfH",
+    "icFingerprintHex": "f6c7cc87014c994ba6478a7dd660a9533706dd83b49cbb0c8b441bf47d8213a2857f974272812a2e9625ca79d8e1ebc591a1760726a91bc6342aaab87ebc2f86",
+    "blindedOwnerHandleHex": "a4ad272088b2a7ddf56dab1a052d867252951b70f9fdc1e8f502aae76576cea9",
+    "leafHashHex": "f0bdd8464c5fde7bc3f5719e8f3967d167cb4513234fe7ae56f3820121380038",
+    "merklePath": [
+      {
+        "siblingHex": "244c56e91ed646f48a0dc4e945d8cfd1c68ea9e67f1ba660d71028a6c1709eae",
+        "position": "left"
+      }
+    ],
+    "fiatShamirChallengeHex": "a739f2961dd12a3cf9add44d2203e3ad777859ad4e81fc396cdc1e3d66af3b98",
+    "zkWitnessResponseHex": "66987cff4844aa383dee5272cf8e6627df0d93590c367f7505079b7217ec3d5a",
+    "settledAt": 1798050722829
+  },
+  "epochHeader": {
+    "epochNumber": 1,
+    "genesisLeaf0Hex": "244c56e91ed646f48a0dc4e945d8cfd1c68ea9e67f1ba660d71028a6c1709eae",
+    "prevEpochRootHex": "244c56e91ed646f48a0dc4e945d8cfd1c68ea9e67f1ba660d71028a6c1709eae",
+    "stateRootHex": "fbe9a7e1924bbf559cd9ec51e2f4c98ebe242c9f31b24418db11e7d3e0df89fe",
+    "recursiveAccumulatorHex": "34139e3488e1feb8b8acc8d180921187646f6e9a036c28e86ff28a12809407da",
+    "operationCount": 1,
+    "settledAt": 1798050722829
+  },
+  "cert": {
+    "version": 1,
+    "certSerialHex": "ce7a9d00ac468fdd63a3b6e0ad238c1e",
+    "distributedId": "johnsmith.LQnLxY4H7MCYfH",
+    "icFingerprintHex": "f6c7cc87014c994ba6478a7dd660a9533706dd83b49cbb0c8b441bf47d8213a2857f974272812a2e9625ca79d8e1ebc591a1760726a91bc6342aaab87ebc2f86",
+    "swarmName": "elysiumx2-dnis-mainnet",
+    "pchGlobalHex": "72d177f4887881f4b44255fd897cd92978cda165ba22e1364d317f93b5f8d39c",
+    "pchNameHex": "914cc2a81cb455f9deb751c7cdbaa46399af8ea5f761c1a56b2b27906f501c10",
+    "dualBindHex": "58ac4ebab61864099c1857b2eb599e5fda8297edec38c1142f9413385fc353b8",
+    "notBefore": 1798050722831,
+    "notAfter": 1805826722831,
+    "ecdsaP384PublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEz+gfA6DG/A5TVpz/bZoTnzMhDSGJb1u3\n8x31rULQu9d+2rCdvWGpU7ikY6A5ve6vSy3k7a6ACuvpWRmG74mRpncWj08a2+b1\n6ojlbeGE0sgwNJQincTLugSs4tHIT2Kd\n-----END PUBLIC KEY-----\n",
+    "hybridPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAITE5DLMPPI4BkgjeZEYcUHs/JqpFSk2mTCLSyKGhfYA=\n-----END PUBLIC KEY-----\n",
+    "hybridPqcPublicKeyHex": "b0b150c05a29f402822ba9c6d574d7eadf1e5f2e0205a386b184e8c71fea30f1",
+    "zkAcceptanceProof": {
+      "version": 1,
+      "epochNumber": 1,
+      "epochRootHex": "fbe9a7e1924bbf559cd9ec51e2f4c98ebe242c9f31b24418db11e7d3e0df89fe",
+      "distributedId": "johnsmith.LQnLxY4H7MCYfH",
+      "icFingerprintHex": "f6c7cc87014c994ba6478a7dd660a9533706dd83b49cbb0c8b441bf47d8213a2857f974272812a2e9625ca79d8e1ebc591a1760726a91bc6342aaab87ebc2f86",
+      "blindedOwnerHandleHex": "a4ad272088b2a7ddf56dab1a052d867252951b70f9fdc1e8f502aae76576cea9",
+      "leafHashHex": "f0bdd8464c5fde7bc3f5719e8f3967d167cb4513234fe7ae56f3820121380038",
+      "merklePath": [
+        {
+          "siblingHex": "244c56e91ed646f48a0dc4e945d8cfd1c68ea9e67f1ba660d71028a6c1709eae",
+          "position": "left"
+        }
+      ],
+      "fiatShamirChallengeHex": "a739f2961dd12a3cf9add44d2203e3ad777859ad4e81fc396cdc1e3d66af3b98",
+      "zkWitnessResponseHex": "66987cff4844aa383dee5272cf8e6627df0d93590c367f7505079b7217ec3d5a",
+      "settledAt": 1798050722829
+    },
+    "ecdsaP384SignatureBase64": "MGYCMQDCp4b9CpJk1k9C+FLSjhjxzxmgv5qnYb82fmBNqi4OjbvBgHhCx1QEmwIvN8DwwXsCMQD1BhmQqs7NjyinQUSr+Rk1Bw+N93Gx4mLteQS+g3+MyEdGDGIu0FuVLf9HFxefQao=",
+    "hybridBindingSignature": {
+      "suiteId": "0x0001-ed25519-mldsa65",
+      "classicalSigBase64": "87YPgZXW/LQCN93UOdOPnslv7wfF6RiNSbBVZXCjMOraalnsl9M9E6T1jPGRynBU6YJRHm1vrNg2ZlK0Xtm3AQ==",
+      "pqcTranscriptTagHex": "077538e0cacd4b52f5fd1dddf083dfd419914329fd47990d31b6be0e3c06f6a6",
+      "pqcPublicKeyHex": "b0b150c05a29f402822ba9c6d574d7eadf1e5f2e0205a386b184e8c71fea30f1"
+    },
+    "certFingerprintHex": "499c98b78db68b7ee88973c37cf28fd137e02623f8970a66d2374383ab287905ade1e07b35f730a4449a643a5dfa1204127fe0881a5c5619d1dde6e1f554ba00"
+  },
+  "verifyWithRollup": {
+    "lockState": "green",
+    "reason": "ElysiumX² High-Level ZK-TLS verified (dual-matched PCH + ECDSA P-384 + hybrid PQC + settled ZK rollup)",
+    "distributedId": "johnsmith.LQnLxY4H7MCYfH",
+    "icFingerprint": "f6c7cc87014c994ba6478a7dd660a9533706dd83b49cbb0c8b441bf47d8213a2857f974272812a2e9625ca79d8e1ebc591a1760726a91bc6342aaab87ebc2f86",
+    "certFingerprint": "499c98b78db68b7ee88973c37cf28fd137e02623f8970a66d2374383ab287905ade1e07b35f730a4449a643a5dfa1204127fe0881a5c5619d1dde6e1f554ba00",
+    "checks": {
+      "ecdsaP384Valid": true,
+      "hybridBindingValid": true,
+      "dualMatchValid": true,
+      "icPinValid": true,
+      "timeWindowValid": true,
+      "zkRollupSettled": true
+    }
+  },
+  "verifyNoRollup": {
+    "lockState": "amber",
+    "reason": "No local rollup engine attached (pending epoch sync)",
+    "distributedId": "johnsmith.LQnLxY4H7MCYfH",
+    "icFingerprint": "f6c7cc87014c994ba6478a7dd660a9533706dd83b49cbb0c8b441bf47d8213a2857f974272812a2e9625ca79d8e1ebc591a1760726a91bc6342aaab87ebc2f86",
+    "certFingerprint": "499c98b78db68b7ee88973c37cf28fd137e02623f8970a66d2374383ab287905ade1e07b35f730a4449a643a5dfa1204127fe0881a5c5619d1dde6e1f554ba00",
+    "checks": {
+      "ecdsaP384Valid": true,
+      "hybridBindingValid": true,
+      "dualMatchValid": true,
+      "icPinValid": true,
+      "timeWindowValid": true,
+      "zkRollupSettled": false
+    }
+  },
+  "onboarding": {
+    "step4": {
+      "repository": "mickpister/elysiumx2-dnis-container",
+      "repositoryUrl": "https://github.com/mickpister/elysiumx2-dnis-container",
+      "branch": "main",
+      "genesisAnchorHex": "758f9ff3fe21303b1648d8915d4a2d53df997897338aa77034feeaee24fc3d166fedd5823dcb4eb2772636e42dd62de6bf8145316a6b7509821cae5120a76adf",
+      "merkleGenesisRootHex": "244c56e91ed646f48a0dc4e945d8cfd1c68ea9e67f1ba660d71028a6c1709eae",
+      "distributedId": "alice.HvLub456S8ydo7",
+      "issuedAt": 1798050722842,
+      "descriptorDigestHex": "9951cd1876078dd92ad4d39509da495bb59609e2b7c41d75dea8f7d871b9a376",
+      "signature": {
+        "suiteId": "0x0001-ed25519-mldsa65",
+        "classicalSigBase64": "dTlAKk108xyaB05qaALGcIhjxfU+2pjs1WZ9BYp7LRTaLNfoNAT7vOT/tOgkNMD8MCMYHYHpSijm5kzz9D9CDg==",
+        "pqcTranscriptTagHex": "9358d800833a4d1f1ec068a8da0849bcd6a50df55aab42706bc3d1b8e9987870",
+        "pqcPublicKeyHex": "27f8f7e4e913fb9eef0a33b4b1e8d29eb1e30c2c8673ad97273afdbcc11080d6"
+      }
+    },
+    "step5": {
+      "binding": {
+        "handle": "alice",
+        "distributedId": "alice.HvLub456S8ydo7",
+        "bindHost": "127.0.0.1",
+        "port": 2222,
+        "sshUser": "elysium",
+        "identityFilePath": "~/.ssh/elysium_alice_ed25519",
+        "configFilePath": "~/.ssh/config.d/elysium-alice.conf",
+        "sshCommand": "ssh -F ~/.ssh/config.d/elysium-alice.conf elysium-alice",
+        "termuxProxyCommand": "dnis-termux proxy --id alice.HvLub456S8ydo7 --port 2222",
+        "passwordAuthDisabled": true
+      },
+      "nameCard": {
+        "containerHandle": "elysium-alice",
+        "distributedId": "alice.HvLub456S8ydo7",
+        "icShortFingerprint": "4621574778e52473",
+        "localhostEndpoint": "127.0.0.1:2222",
+        "sshCommand": "ssh -F ~/.ssh/config.d/elysium-alice.conf elysium-alice",
+        "termuxCommand": "ssh -o ProxyCommand=\"dnis-termux proxy --id alice.HvLub456S8ydo7 --port 2222\" elysium@alice.HvLub456S8ydo7",
+        "sshConfigSnippet": "# ElysiumX² DNIS Localhost-Only SSH Binding for alice.HvLub456S8ydo7\nHost elysium-alice\n  HostName 127.0.0.1\n  Port 2222\n  User elysium\n  IdentityFile ~/.ssh/elysium_alice_ed25519\n  IdentitiesOnly yes\n  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n  StrictHostKeyChecking accept-new\n  ServerAliveInterval 20\n  ServerAliveCountMax 3\n  # Termux optional ProxyCommand: dnis-termux proxy --id alice.HvLub456S8ydo7 --port 2222\n",
+        "tierMb": 250,
+        "flavor": "debian-slim"
+      },
+      "snippet": "# ElysiumX² DNIS Localhost-Only SSH Binding for alice.HvLub456S8ydo7\nHost elysium-alice\n  HostName 127.0.0.1\n  Port 2222\n  User elysium\n  IdentityFile ~/.ssh/elysium_alice_ed25519\n  IdentitiesOnly yes\n  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n  StrictHostKeyChecking accept-new\n  ServerAliveInterval 20\n  ServerAliveCountMax 3\n  # Termux optional ProxyCommand: dnis-termux proxy --id alice.HvLub456S8ydo7 --port 2222\n",
+      "fp": "SHA256:smfVmHNFMIb+4suGhJK7sNTPJAd1HtlzxlACXxkkzQs="
+    },
+    "step6": {
+      "flavorAlias": "debian",
+      "canonicalFlavor": "debian-slim",
+      "webStack": "nginx",
+      "mailStack": "none",
+      "command": "./scripts/elysium-install.sh debian-slim nginx none"
+    },
+    "step1": {
+      "enabledByUser": true,
+      "running": true,
+      "mode": "daemon-active",
+      "genesisVerified": true,
+      "clearnetFallbackDisabled": true,
+      "checkedAt": 1798050722836,
+      "message": "Local DNIS daemon confirmed running with Dec 23, 2026 Genesis Anchor verified (zero persistent network nodes required)."
+    }
+  }
+}
