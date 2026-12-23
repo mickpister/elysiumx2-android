@@ -3,11 +3,13 @@
     android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:clipChildren="false"
     android:background="#121316">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:clipChildren="false"
         android:orientation="vertical">
 
         <LinearLayout
@@ -17,18 +19,69 @@
             android:background="#1E1F24"
             android:gravity="center_vertical"
             android:orientation="horizontal"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:paddingStart="8dp"
             android:paddingEnd="8dp">
 
-            <ImageButton
-                android:id="@+id/home"
+            <FrameLayout
+                android:id="@+id/homeIndicator"
                 android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:background="@android:color/transparent"
-                android:contentDescription="Home"
-                android:padding="2dp"
-                android:scaleType="centerInside"
-                android:src="@mipmap/ic_launcher_foreground"/>
+                android:layout_height="match_parent"
+                android:clipChildren="false"
+                android:clipToPadding="false">
+
+                <LinearLayout
+                    android:id="@+id/homeIndicatorColumn"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
+                    android:gravity="center_horizontal"
+                    android:orientation="vertical">
+
+                    <!-- Invisible mirror of the label keeps the eX² icon vertically centered (no layout jump). -->
+                    <TextView
+                        android:id="@+id/searchingLabelSpacer"
+                        android:layout_width="48dp"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:importantForAccessibility="no"
+                        android:visibility="invisible"/>
+
+                    <ImageButton
+                        android:id="@+id/home"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:background="@android:color/transparent"
+                        android:contentDescription="Home"
+                        android:padding="2dp"
+                        android:scaleType="centerInside"
+                        android:src="@mipmap/ic_launcher_foreground"/>
+
+                    <FrameLayout
+                        android:layout_width="48dp"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:clipChildren="false">
+
+                        <TextView
+                            android:id="@+id/searchingLabel"
+                            android:layout_width="48dp"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="top|center_horizontal"
+                            android:layout_marginTop="0dp"
+                            android:gravity="center"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:singleLine="true"
+                            android:text="searching..."
+                            android:textColor="#E8EAED"
+                            android:textSize="8sp"
+                            android:visibility="invisible"/>
+                    </FrameLayout>
+                </LinearLayout>
+            </FrameLayout>
 
             <LinearLayout
                 android:id="@+id/omniboxPill"

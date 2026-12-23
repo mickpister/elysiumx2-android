@@ -67,6 +67,18 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var pendingBareDomainUrl: String? = null
     private val pendingMainFrameRedirect = ConcurrentHashMap<String, InterceptedResponse>()
     private val searchGeneration = AtomicLong(0L)
+    private val searchIndicatorState = SearchLoadingIndicatorState()
+    private var searchSpinAnimator: android.animation.ObjectAnimator? = null
+    private val searchDotHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var searchDotTick: Long = 0L
+    private val searchDotRunnable = object : Runnable {
+        override fun run() {
+            if (!searchIndicatorState.searching) return
+            searchDotTick += 1
+            renderSearchingDots()
+            searchDotHandler.postDelayed(this, SearchLoadingIndicator.DOT_TICK_MS)
+        }
+    }
     private lateinit var vault: PasswordVault
     private var recoveredPassword: String = ""
     private var recoveredOrigin: String = ""
@@ -454,6 +466,8 @@ class MainActivity : AppCompatActivity() {
         toggleBtn.background = pillDrawable(elevated, border, 18f)
         findViewById<ImageButton>(R.id.menu).setColorFilter(text)
         findViewById<ImageButton>(R.id.reload).setColorFilter(muted)
+        findViewById<TextView>(R.id.searchingLabel).setTextColor(text)
+        if (searchIndicatorState.searching) renderSearchingDots()
 
         findViewById<ScrollView>(R.id.vaultPanel).setBackgroundColor(surface)
         findViewById<TextView>(R.id.vaultStatus).setTextColor(text)
@@ -726,6 +740,7 @@ class MainActivity : AppCompatActivity() {
             }
             else -> {
                 searchGeneration.incrementAndGet()
+                stopSearchIndicator()
                 val cleaned = shield.stripTracking(next)
                 if (Address.isBareDomain(trimmed)) {
                     pendingBareDomainRaw = trimmed
@@ -742,6 +757,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openGopher(url: String) {
         val gen = searchGeneration.incrementAndGet()
+        stopSearchIndicator()
         pageUrl = url
         omnibox.setText(url)
         refreshLock(url)
@@ -778,8 +794,10 @@ class MainActivity : AppCompatActivity() {
             val page = UriQuery.param(url, "page").toIntOrNull()?.coerceAtLeast(1) ?: 1
             val needsScrape = tab == "compare" || mixScrapedEngines
             val loadingHtml = InternalPages.renderLoadingSearch(query, tab, darkMode)
+            startSearchIndicator(gen)
             webView.loadDataWithBaseURL("https://elysium.local/", loadingHtml, "text/html", "utf-8", url)
             Thread {
+              try {
                 if (tab == "organic" || mixScrapedEngines) {
                     // Live query-driven ElysiumX² organic web scouring + outbound link crawling — ZERO search-engine scraping!
                     OrganicCrawler.crawlForQuery(query, core, indexFile, deepCrawl = page > 1 || UriQuery.param(url, "deep") == "1", privateMode = privateMode)
@@ -792,12 +810,92 @@ class MainActivity : AppCompatActivity() {
                     if (searchGeneration.get() == gen) {
                         pageUrl = url
                         webView.loadDataWithBaseURL("https://elysium.local/", html, "text/html", "utf-8", url)
+                        finishSearchIndicator(gen)
                     }
                 }
+              } catch (err: Exception) {
+                Log.w("ElysiumX2", "Search failed for $query", err)
+                runOnUiThread {
+                    if (searchGeneration.get() == gen) {
+                        webView.loadDataWithBaseURL("https://elysium.local/", InternalPages.renderErrorPage(url, err.message ?: "Search failed", darkMode), "text/html", "utf-8", url)
+                        finishSearchIndicator(gen)
+                    }
+                }
+              }
             }.apply { isDaemon = true }.start()
             return
         }
+        stopSearchIndicator()
         webView.loadDataWithBaseURL("https://elysium.local/", InternalPages.render(url, shield, dns, core, darkMode, searchPrefs()), "text/html", "utf-8", url)
+    }
+
+    // ---- Top-left eX² search-loading indicator (spinning icon + tiny alternating "searching...") ----
+
+    private fun renderSearchingDots() {
+        val label = findViewById<TextView>(R.id.searchingLabel)
+        val mask = SearchLoadingIndicator.frameMask(searchDotTick)
+        val span = android.text.SpannableString(SearchLoadingIndicator.LABEL)
+        for (i in mask.indices) {
+            if (!mask[i]) {
+                span.setSpan(android.text.style.ForegroundColorSpan(Color.TRANSPARENT), i, i + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+        label.setText(span, TextView.BufferType.SPANNABLE)
+    }
+
+    private fun startSearchIndicator(generation: Long) {
+        val icon = findViewById<ImageButton>(R.id.home)
+        val label = findViewById<TextView>(R.id.searchingLabel)
+        searchIndicatorState.start(generation)
+        searchDotTick = 0L
+        renderSearchingDots()
+        label.visibility = View.VISIBLE
+        icon.contentDescription = "Searching"
+        searchDotHandler.removeCallbacks(searchDotRunnable)
+        searchDotHandler.postDelayed(searchDotRunnable, SearchLoadingIndicator.DOT_TICK_MS)
+        val running = searchSpinAnimator
+        if (running == null || !running.isRunning) {
+            searchSpinAnimator?.cancel()
+            icon.rotation = 0f
+            searchSpinAnimator = android.animation.ObjectAnimator.ofFloat(icon, View.ROTATION, 0f, 360f).apply {
+                duration = SearchLoadingIndicator.SPIN_DURATION_MS
+                repeatCount = android.animation.ValueAnimator.INFINITE
+                repeatMode = android.animation.ValueAnimator.RESTART
+                interpolator = android.view.animation.LinearInterpolator()
+                start()
+            }
+        }
+    }
+
+    private fun finishSearchIndicator(generation: Long) {
+        if (searchIndicatorState.finish(generation)) stopSearchIndicatorViews()
+    }
+
+    private fun stopSearchIndicator() {
+        if (!searchIndicatorState.searching && searchSpinAnimator == null) return
+        searchIndicatorState.reset()
+        stopSearchIndicatorViews()
+    }
+
+    private fun stopSearchIndicatorViews() {
+        searchDotHandler.removeCallbacks(searchDotRunnable)
+        searchSpinAnimator?.cancel()
+        searchSpinAnimator = null
+        findViewById<ImageButton>(R.id.home).apply {
+            rotation = 0f
+            contentDescription = "Home"
+        }
+        findViewById<TextView>(R.id.searchingLabel).apply {
+            text = SearchLoadingIndicator.LABEL
+            visibility = View.INVISIBLE
+        }
+        searchDotTick = 0L
+    }
+
+    override fun onDestroy() {
+        stopSearchIndicator()
+        searchDotHandler.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 
     private fun refreshLock(url: String) {
