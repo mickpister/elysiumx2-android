@@ -1,0 +1,963 @@
+package org.elysiumx2.browser
+
+import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.util.Log
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import org.elysiumx2.browser.core.ElysiumCore
+import org.elysiumx2.browser.core.GopherClient
+import org.elysiumx2.browser.core.Maintenance
+import org.elysiumx2.browser.core.MetadataCorrelationEngine
+import org.elysiumx2.browser.core.Prediction
+import org.elysiumx2.browser.core.PredictiveTextRuntime
+import org.elysiumx2.browser.core.OrganicCrawler
+import org.elysiumx2.browser.core.PersistentIndex
+import org.elysiumx2.browser.core.PrivacyNetwork
+import org.elysiumx2.browser.core.UrlSanitizer
+import org.elysiumx2.browser.pqc.AnchorCache
+import org.elysiumx2.browser.pqc.PqcRuntime
+import org.elysiumx2.browser.pqc.WrapRuntime
+import org.elysiumx2.browser.vault.PasswordVault
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+class MainActivity : AppCompatActivity() {
+    private lateinit var webView: WebView
+    private lateinit var omnibox: EditText
+    private lateinit var core: ElysiumCore
+    private lateinit var coreDir: File
+    private lateinit var indexFile: File
+    private val shield = ShieldEngine()
+    private val dns = DnsEngine(shield)
+    private val intercept = InterceptClient(dns)
+    @Volatile private var pageUrl: String = "elysium://newtab"
+    @Volatile private var darkMode: Boolean = true
+    @Volatile private var resultsPerPage: Int = 50
+    @Volatile private var mixScrapedEngines: Boolean = false
+    @Volatile private var privateMode: Boolean = false
+    @Volatile private var developerMode: Boolean = false
+    @Volatile private var proxyRelaySpec: String = ""
+    @Volatile private var lastSearchQuery: String = ""
+    @Volatile private var pendingBareDomainRaw: String? = null
+    @Volatile private var pendingBareDomainUrl: String? = null
+    private val pendingMainFrameRedirect = ConcurrentHashMap<String, InterceptedResponse>()
+    private val searchGeneration = AtomicLong(0L)
+    private lateinit var vault: PasswordVault
+    private var recoveredPassword: String = ""
+
+    private fun searchPrefs(): SearchPreferences = SearchPreferences(resultsPerPage, mixScrapedEngines, developerMode)
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        val prefs = getSharedPreferences("elysium_prefs", MODE_PRIVATE)
+        darkMode = prefs.getString("theme", "dark") != "light"
+        resultsPerPage = prefs.getInt("results_per_page", 50).takeIf { it in setOf(10, 25, 50, 100) } ?: 50
+        mixScrapedEngines = prefs.getBoolean("mix_scraped_engines", false)
+        developerMode = prefs.getBoolean("developer_mode", false)
+        proxyRelaySpec = prefs.getString("proxy_relay", "").orEmpty()
+        PrivacyNetwork.configureProxy(proxyRelaySpec)
+        webView = findViewById(R.id.webview)
+        omnibox = findViewById(R.id.omnibox)
+        AnchorCache.initStorage(File(filesDir, "elysium_ipfs_anchors.json"))
+        coreDir = copyCoreAssets()
+        indexFile = File(coreDir, PersistentIndex.DEFAULT_FILENAME)
+        core = ElysiumCore.fromDirectory(coreDir)
+        MetadataCorrelationEngine.attachStorage(coreDir)
+        LiveSearch.configureMetadataHarvest(core, indexFile)
+        LiveSearch.privateMode = privateMode
+        MetadataCorrelationEngine.setPredictiveSink { phrases, domain -> PredictiveTextRuntime.engine.addPhrases(phrases, domain) }
+        Thread { PredictiveTextRuntime.engine.rebuildFromLocalStores(core) }.apply { isDaemon = true }.start()
+        shield.loadBlocklist(assets.open("core/blocklist.json").bufferedReader().readText())
+        Thread {
+            Maintenance.runFromDirectory(core, coreDir)
+            try { Thread.sleep(4000) } catch (_: InterruptedException) { }
+            OrganicCrawler.runIdleSpiderPass(core, indexFile, maxPages = 3, privateMode = privateMode)
+        }.apply { isDaemon = true }.start()
+        webView.settings.javaScriptEnabled = true
+        webView.settings.domStorageEnabled = true
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+        webView.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun request(url: String, method: String, headersJson: String, body: String): String {
+                return try {
+                    CookieProtection.requestJson(intercept, url, method, headersJson, body, pageUrl)
+                } catch (error: Exception) {
+                    JSONObject()
+                        .put("status", 502)
+                        .put("body", error.message ?: "request failed")
+                        .put("headers", JSONObject())
+                        .toString()
+                }
+            }
+
+            @JavascriptInterface
+            fun suggest(prefix: String): String {
+                if (!CookieProtection.isInternalOrigin(pageUrl)) return "[]"
+                val items = try {
+                    core.autocomplete(prefix).take(8)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                return JSONArray(items).toString()
+            }
+
+            @JavascriptInterface
+            fun setTheme(mode: String) {
+                if (!CookieProtection.isInternalOrigin(pageUrl)) return
+                val nextDark = mode.lowercase() != "light"
+                runOnUiThread { applyTheme(nextDark, reloadInternal = true) }
+            }
+
+            @JavascriptInterface
+            fun navigate(raw: String) {
+                if (!CookieProtection.isInternalOrigin(pageUrl)) return
+                runOnUiThread { this@MainActivity.navigate(raw) }
+            }
+        }, "ElysiumNative")
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onReceivedIcon(view: WebView?, icon: android.graphics.Bitmap?) {
+                runOnUiThread {
+                    val fav = findViewById<ImageView>(R.id.favicon)
+                    if (icon != null && !pageUrl.startsWith("elysium:")) {
+                        fav.setImageBitmap(icon)
+                        fav.visibility = View.VISIBLE
+                    } else {
+                        fav.setImageDrawable(null)
+                        fav.visibility = View.GONE
+                    }
+                }
+            }
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val url = request.url.toString()
+                if (!UrlSanitizer.isSafeInternalOrWebHref(url)) return true
+                if (url.startsWith("elysium:")) {
+                    if (url.startsWith("elysium://search")) {
+                        val q = UriQuery.param(url, "q")
+                        val classified = Address.classify(q)
+                        if (!classified.startsWith("elysium:")) {
+                            navigate(q)
+                            return true
+                        }
+                    }
+                    openInternal(url)
+                    return true
+                }
+                if (url.startsWith("gopher://", ignoreCase = true)) {
+                    openGopher(url)
+                    return true
+                }
+                val unwrapped = UrlSanitizer.unwrapRedirectUrl(url).ifBlank { url }
+                val cleaned = shield.stripTracking(unwrapped)
+                val qForFeedback = lastSearchQuery
+                if (pageUrl.startsWith("elysium://search") && qForFeedback.isNotBlank() && !privateMode) {
+                    Thread { core.recordClickFeedback(qForFeedback, cleaned, privateMode = privateMode, ledgerTarget = File(coreDir, org.elysiumx2.browser.core.RankingLedger.DEFAULT_FILENAME)) }.apply { isDaemon = true }.start()
+                }
+                if (cleaned != url) {
+                    view.loadUrl(cleaned)
+                    return true
+                }
+                return false
+            }
+
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val url = request.url.toString()
+                if (url.startsWith("elysium:")) {
+                    val tab = UriQuery.param(url, "tab").lowercase().takeIf { it == "compare" } ?: "organic"
+                    val q = UriQuery.param(url, "q")
+                    val page = UriQuery.param(url, "page").toIntOrNull()?.coerceAtLeast(1) ?: 1
+                    if (url.contains("elysium://search") && q.isNotBlank()) {
+                        if ((tab == "organic" || mixScrapedEngines) && OrganicCrawler.lastQueryCrawl?.query != q) {
+                            OrganicCrawler.crawlForQuery(q, core, indexFile, deepCrawl = page > 1 || UriQuery.param(url, "deep") == "1", privateMode = privateMode)
+                        }
+                        if ((tab == "compare" || mixScrapedEngines) && LiveSearch.last?.query != q) {
+                            LiveSearch.runEphemeral(q, dns)
+                        }
+                    }
+                    val html = InternalPages.render(url, shield, dns, core, darkMode, searchPrefs())
+                    return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(html.toByteArray()))
+                }
+                val cleaned = shield.stripTracking(url)
+                if (shield.shouldBlock(cleaned)) {
+                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                }
+                val method = request.method.uppercase()
+                val interceptable = (method == "GET" || method == "HEAD") &&
+                    (cleaned.startsWith("http://") || cleaned.startsWith("https://"))
+                if (!interceptable) return super.shouldInterceptRequest(view, request)
+
+                if (request.isForMainFrame) {
+                    val cached = pendingMainFrameRedirect.remove(cleaned)
+                        ?: pendingMainFrameRedirect.remove(cleaned.trimEnd('/'))
+                        ?: pendingMainFrameRedirect.remove("$cleaned/")
+                    if (cached != null) {
+                        return WebResourceResponse(
+                            cached.mime,
+                            cached.encoding,
+                            cached.status,
+                            cached.reason,
+                            cached.headers,
+                            intercept.bodyStream(cached.body),
+                        )
+                    }
+                }
+
+                return try {
+                    val fetched = fetchWithWwwFallback(cleaned, method, request.requestHeaders, request.isForMainFrame)
+                    val effectiveUrl = fetched.finalUrl.ifBlank { cleaned }
+                    if (request.isForMainFrame && method == "GET") {
+                        pendingBareDomainRaw = null
+                        pendingBareDomainUrl = null
+                        if (fetched.status in 200..299 && fetched.mime.contains("html", ignoreCase = true) && fetched.body.isNotEmpty()) {
+                            val bodyCopy = String(fetched.body, Charsets.UTF_8)
+                            val headersCopy = fetched.headers
+                            Thread {
+                                OrganicCrawler.indexVisitedPage(effectiveUrl, null, bodyCopy, headersCopy, core, indexFile, privateMode = privateMode)
+                                if (!privateMode) {
+                                    try {
+                                        val title = Regex("<title[^>]*>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE).find(bodyCopy.take(65536))?.groupValues?.get(1)
+                                        PredictiveTextRuntime.engine.recordVisitedUrl(effectiveUrl, title, privateMode = privateMode)
+                                        MetadataCorrelationEngine.harvest(title ?: effectiveUrl, listOf(effectiveUrl), core, null, privateMode = false, maxUrls = 1, bodies = mapOf(UrlSanitizer.canonicalizeUrl(effectiveUrl) to bodyCopy))
+                                    } catch (_: Exception) { }
+                                }
+                            }.apply { isDaemon = true }.start()
+                        }
+                    }
+                    if (request.isForMainFrame && method == "GET" && fetched.finalUrl.isNotBlank() && fetched.finalUrl != cleaned) {
+                        pendingMainFrameRedirect[fetched.finalUrl] = fetched
+                        runOnUiThread {
+                            pageUrl = fetched.finalUrl
+                            omnibox.setText(fetched.finalUrl)
+                            refreshLock(fetched.finalUrl)
+                            view.loadUrl(fetched.finalUrl)
+                        }
+                        return WebResourceResponse("text/html", "utf-8", 200, "OK", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                    }
+                    WebResourceResponse(
+                        fetched.mime,
+                        fetched.encoding,
+                        fetched.status,
+                        fetched.reason,
+                        fetched.headers,
+                        intercept.bodyStream(fetched.body),
+                    )
+                } catch (err: Exception) {
+                    Log.w("ElysiumX2", "Intercept fetch failed for $cleaned", err)
+                    if (request.isForMainFrame) {
+                        val bareRaw = pendingBareDomainRaw
+                        val bareUrl = pendingBareDomainUrl
+                        if (bareRaw != null && bareUrl != null && (cleaned == bareUrl || cleaned.trimEnd('/') == bareUrl.trimEnd('/'))) {
+                            pendingBareDomainRaw = null
+                            pendingBareDomainUrl = null
+                            val fallbackUrl = "elysium://search?q=" + URLEncoder.encode(bareRaw, "UTF-8").replace("+", "%20") + "&tab=organic&page=1"
+                            runOnUiThread { openInternal(fallbackUrl) }
+                            return WebResourceResponse("text/html", "utf-8", 200, "OK", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                        }
+                        val html = InternalPages.renderErrorPage(cleaned, err.message ?: "Connection failed", darkMode)
+                        WebResourceResponse("text/html", "utf-8", 502, "Bad Gateway", emptyMap(), ByteArrayInputStream(html.toByteArray()))
+                    } else {
+                        WebResourceResponse("text/plain", "utf-8", 502, "Bad Gateway", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                    }
+                }
+            }
+
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                val fav = findViewById<ImageView>(R.id.favicon)
+                if (favicon != null && !url.startsWith("https://elysium.local") && !url.startsWith("elysium:")) {
+                    fav.setImageBitmap(favicon)
+                    fav.visibility = View.VISIBLE
+                } else if (url.startsWith("https://elysium.local") || url.startsWith("elysium:")) {
+                    fav.setImageDrawable(null)
+                    fav.visibility = View.GONE
+                }
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    if (!url.startsWith("https://elysium.local")) pageUrl = url
+                    CookieProtection.sealAndClear(url)
+                    view.evaluateJavascript(CookieProtection.bridgeScript(), null)
+                }
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                val isRealRemote = (url.startsWith("http://") || url.startsWith("https://")) && !url.startsWith("https://elysium.local")
+                if (isRealRemote) {
+                    pageUrl = url
+                    omnibox.setText(url)
+                }
+                refreshLock(pageUrl)
+                if (isRealRemote) {
+                    CookieProtection.sealAndClear(url)
+                    view.evaluateJavascript(CookieProtection.bridgeScript(), null)
+                }
+            }
+        }
+
+        vault = PasswordVault(File(filesDir, "password-vault.bin"))
+        bindVault()
+        val menu = findViewById<ScrollView>(R.id.menuPanel)
+        findViewById<Button>(R.id.back).setOnClickListener { menu.visibility = View.GONE; if (webView.canGoBack()) webView.goBack() }
+        findViewById<Button>(R.id.forward).setOnClickListener { menu.visibility = View.GONE; if (webView.canGoForward()) webView.goForward() }
+        findViewById<ImageButton>(R.id.home).setOnClickListener { menu.visibility = View.GONE; openInternal("elysium://newtab") }
+        findViewById<Button>(R.id.menuHome).setOnClickListener { menu.visibility = View.GONE; openInternal("elysium://newtab") }
+        findViewById<ImageButton>(R.id.reload).setOnClickListener { webView.reload() }
+        findViewById<Button>(R.id.menuReload).setOnClickListener { menu.visibility = View.GONE; webView.reload() }
+        findViewById<Button>(R.id.themeToggle).setOnClickListener { applyTheme(!darkMode, reloadInternal = true) }
+        findViewById<Button>(R.id.menuTheme).setOnClickListener { menu.visibility = View.GONE; applyTheme(!darkMode, reloadInternal = true) }
+        findViewById<ImageButton>(R.id.menu).setOnClickListener {
+            val opening = menu.visibility != View.VISIBLE
+            if (opening) {
+                // Give the dropdown the full screen height: dismiss the soft keyboard first.
+                val imm = getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+                imm.hideSoftInputFromWindow(omnibox.windowToken, 0)
+                if (omnibox.hasFocus()) omnibox.clearFocus()
+                webView.clearFocus()
+                fitMenuPanel(menu)
+            }
+            menu.visibility = if (opening) View.VISIBLE else View.GONE
+        }
+        findViewById<Button>(R.id.menuRpp10).setOnClickListener { menu.visibility = View.GONE; setResultsPerPage(10) }
+        findViewById<Button>(R.id.menuRpp25).setOnClickListener { menu.visibility = View.GONE; setResultsPerPage(25) }
+        findViewById<Button>(R.id.menuRpp50).setOnClickListener { menu.visibility = View.GONE; setResultsPerPage(50) }
+        findViewById<Button>(R.id.menuRpp100).setOnClickListener { menu.visibility = View.GONE; setResultsPerPage(100) }
+        findViewById<Button>(R.id.menuSearchMode).setOnClickListener {
+            menu.visibility = View.GONE
+            mixScrapedEngines = !mixScrapedEngines
+            getSharedPreferences("elysium_prefs", MODE_PRIVATE).edit().putBoolean("mix_scraped_engines", mixScrapedEngines).apply()
+            applyTheme(darkMode, reloadInternal = true)
+        }
+        findViewById<Button>(R.id.menuWiki).setOnClickListener { menu.visibility = View.GONE; openInternal("elysium://wiki") }
+        findViewById<Button>(R.id.menuSearch).setOnClickListener { menu.visibility = View.GONE; openInternal("elysium://model") }
+        findViewById<Button>(R.id.menuDns).setOnClickListener { menu.visibility = View.GONE; openInternal("elysium://dns") }
+        findViewById<Button>(R.id.menuPqc).setOnClickListener { menu.visibility = View.GONE; openInternal("elysium://pqc") }
+        findViewById<Button>(R.id.menuShield).setOnClickListener { menu.visibility = View.GONE; openInternal("elysium://shield") }
+        findViewById<Button>(R.id.menuVault).setOnClickListener { menu.visibility = View.GONE; toggleVault() }
+        findViewById<Button>(R.id.menuCookies).setOnClickListener { menu.visibility = View.GONE; openInternal("elysium://cookies") }
+        findViewById<Button>(R.id.menuProxy).setOnClickListener { menu.visibility = View.GONE; showProxyDialog() }
+        findViewById<Button>(R.id.menuDevMode).setOnClickListener {
+            menu.visibility = View.GONE
+            developerMode = !developerMode
+            getSharedPreferences("elysium_prefs", MODE_PRIVATE).edit().putBoolean("developer_mode", developerMode).apply()
+            applyTheme(darkMode, reloadInternal = true)
+        }
+        findViewById<ImageButton>(R.id.lock).setOnClickListener { showLock() }
+        omnibox.setOnEditorActionListener { _, _, _ ->
+            hidePredictions()
+            navigate(omnibox.text.toString())
+            true
+        }
+        bindPredictiveText()
+        applyTheme(darkMode, reloadInternal = false)
+        openInternal("elysium://newtab")
+    }
+
+    private fun setResultsPerPage(count: Int) {
+        resultsPerPage = count
+        getSharedPreferences("elysium_prefs", MODE_PRIVATE).edit().putInt("results_per_page", count).apply()
+        applyTheme(darkMode, reloadInternal = true)
+    }
+
+    private fun fetchWithWwwFallback(
+        url: String,
+        method: String,
+        headers: Map<String, String>,
+        isMainFrame: Boolean,
+    ): InterceptedResponse {
+        return try {
+            intercept.fetch(url, method, headers, pageUrl)
+        } catch (firstErr: Exception) {
+            val host = hostOf(url)
+            if (isMainFrame && method == "GET" && host != null && !host.startsWith("www.") && url.startsWith("https://")) {
+                val wwwUrl = url.replaceFirst("https://$host", "https://www.$host")
+                try {
+                    intercept.fetch(wwwUrl, method, headers, pageUrl)
+                } catch (_: Exception) {
+                    throw firstErr
+                }
+            } else {
+                throw firstErr
+            }
+        }
+    }
+
+    private fun applyTheme(nextDark: Boolean, reloadInternal: Boolean) {
+        darkMode = nextDark
+        getSharedPreferences("elysium_prefs", MODE_PRIVATE).edit().putString("theme", if (darkMode) "dark" else "light").apply()
+        val bg = Color.parseColor(if (darkMode) "#121316" else "#FFFFFF")
+        val surface = Color.parseColor(if (darkMode) "#1E1F24" else "#F8F9FA")
+        val elevated = Color.parseColor(if (darkMode) "#282A31" else "#F1F3F4")
+        val border = Color.parseColor(if (darkMode) "#343741" else "#DADCE0")
+        val text = Color.parseColor(if (darkMode) "#F1F3F5" else "#202124")
+        val muted = Color.parseColor(if (darkMode) "#9AA0A6" else "#5F6368")
+        val accent = Color.parseColor(if (darkMode) "#4C8BF5" else "#1A73E8")
+        val danger = Color.parseColor(if (darkMode) "#E5534B" else "#D93025")
+
+        window.statusBarColor = surface
+        window.navigationBarColor = bg
+        findViewById<View>(R.id.rootContainer).setBackgroundColor(bg)
+        findViewById<View>(R.id.toolbar).setBackgroundColor(surface)
+        findViewById<View>(R.id.toolbarDivider).setBackgroundColor(border)
+        findViewById<LinearLayout>(R.id.omniboxPill).background = pillDrawable(elevated, border, 20f)
+        omnibox.setTextColor(text)
+        omnibox.setHintTextColor(muted)
+
+        val toggleBtn = findViewById<Button>(R.id.themeToggle)
+        toggleBtn.text = if (darkMode) "☀" else "🌙"
+        toggleBtn.setTextColor(text)
+        toggleBtn.background = pillDrawable(elevated, border, 18f)
+        findViewById<ImageButton>(R.id.menu).setColorFilter(text)
+        findViewById<ImageButton>(R.id.reload).setColorFilter(muted)
+
+        findViewById<ScrollView>(R.id.vaultPanel).setBackgroundColor(surface)
+        findViewById<TextView>(R.id.vaultStatus).setTextColor(text)
+        findViewById<TextView>(R.id.vaultResult).setTextColor(accent)
+        findViewById<TextView>(R.id.vaultEntries).setTextColor(muted)
+        for (id in listOf(R.id.vaultMaster, R.id.vaultUrl, R.id.vaultPassword)) {
+            findViewById<EditText>(id).apply {
+                background = pillDrawable(elevated, border, 10f)
+                setTextColor(text)
+                setHintTextColor(muted)
+            }
+        }
+        for (id in listOf(R.id.vaultCreate, R.id.vaultSave, R.id.vaultAutofill)) {
+            styleButton(findViewById(id), accent, Color.WHITE, accent, 17f)
+        }
+        for (id in listOf(R.id.vaultUnlock, R.id.vaultLock, R.id.vaultLookup, R.id.vaultCopy)) {
+            styleButton(findViewById(id), elevated, text, border, 17f)
+        }
+        styleButton(findViewById(R.id.vaultDelete), elevated, danger, border, 17f)
+        styleButton(findViewById(R.id.vaultClose), Color.TRANSPARENT, muted, Color.TRANSPARENT, 16f)
+
+        findViewById<ScrollView>(R.id.menuPanel).background = pillDrawable(surface, border, 14f)
+        findViewById<TextView>(R.id.menuRppLabel).setTextColor(muted)
+        findViewById<Button>(R.id.menuTheme).text = if (darkMode) "☀ Light Mode" else "🌙 Dark Mode"
+        findViewById<Button>(R.id.menuSearchMode).text = if (mixScrapedEngines) "Mode: Mix Scraped Engines" else "Mode: ElysiumX² Only"
+        findViewById<Button>(R.id.menuProxy).text = if (proxyRelaySpec.isNotBlank()) "Proxy Relay: Active" else "Proxy Relay: Off"
+        findViewById<Button>(R.id.menuDevMode).text = if (developerMode) "Developer Mode: On" else "Developer Mode: Off"
+        findViewById<Button>(R.id.menuSearch).visibility = if (developerMode) View.VISIBLE else View.GONE
+        for ((id, value) in listOf(R.id.menuRpp10 to 10, R.id.menuRpp25 to 25, R.id.menuRpp50 to 50, R.id.menuRpp100 to 100)) {
+            val selected = resultsPerPage == value
+            styleButton(findViewById(id), if (selected) accent else elevated, if (selected) Color.WHITE else text, if (selected) accent else border, 10f)
+        }
+        for (id in listOf(R.id.back, R.id.forward, R.id.menuReload, R.id.menuHome, R.id.menuSearchMode, R.id.menuWiki, R.id.menuTheme, R.id.menuVault, R.id.menuPqc, R.id.menuDns, R.id.menuShield, R.id.menuCookies, R.id.menuProxy, R.id.menuDevMode, R.id.menuSearch)) {
+            styleButton(findViewById(id), elevated, text, border, 10f)
+        }
+        for (id in listOf(R.id.menuSearchMode, R.id.menuWiki, R.id.menuTheme, R.id.menuVault, R.id.menuPqc, R.id.menuDns, R.id.menuShield, R.id.menuCookies, R.id.menuProxy, R.id.menuDevMode, R.id.menuSearch)) {
+            styleMenuRow(findViewById(id))
+        }
+
+        if (reloadInternal && pageUrl.startsWith("elysium:")) {
+            openInternal(pageUrl)
+        }
+    }
+
+    private fun styleButton(button: Button, fill: Int, textColor: Int, stroke: Int, radiusDp: Float) {
+        button.background = pillDrawable(fill, stroke, radiusDp)
+        button.setTextColor(textColor)
+        button.stateListAnimator = null
+    }
+
+    /** Keep the ⋮ dropdown inside the visible area (above the keyboard / nav bar) and scrollable. */
+    private fun fitMenuPanel(menu: ScrollView) {
+        val root = findViewById<View>(R.id.rootContainer)
+        val density = resources.displayMetrics.density
+        val apply = {
+            val marginTop = (menu.layoutParams as? android.widget.FrameLayout.LayoutParams)?.topMargin ?: (56 * density).toInt()
+            val available = root.height - marginTop - (12 * density).toInt()
+            if (available > 0) {
+                val container = findViewById<LinearLayout>(R.id.menuContainer)
+                container.measure(
+                    View.MeasureSpec.makeMeasureSpec(menu.layoutParams.width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                )
+                val desired = container.measuredHeight
+                val lp = menu.layoutParams
+                val target = if (desired > available) available else android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                if (lp.height != target) {
+                    lp.height = target
+                    menu.layoutParams = lp
+                }
+            }
+        }
+        root.post { apply() }
+        root.postDelayed({ apply() }, 250)
+    }
+
+    /** Dropdown rows: 13sp text, auto height (min 40dp), 12dp/10dp padding, vertically centered, no clipping. */
+    private fun styleMenuRow(button: Button) {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+        button.layoutParams = button.layoutParams.apply { height = android.view.ViewGroup.LayoutParams.WRAP_CONTENT }
+        button.minHeight = dp(40)
+        button.minimumHeight = dp(40)
+        button.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+        button.includeFontPadding = false
+        button.gravity = android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
+        button.setPadding(dp(12), dp(10), dp(12), dp(10))
+        button.isSingleLine = false
+        button.ellipsize = android.text.TextUtils.TruncateAt.END
+        button.maxLines = 2
+        button.setLineSpacing(0f, 1.35f)
+    }
+
+    private fun pillDrawable(fill: Int, stroke: Int, radiusDp: Float): GradientDrawable {
+        val density = resources.displayMetrics.density
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusDp * density
+            setColor(fill)
+            if (stroke != Color.TRANSPARENT) setStroke((1f * density).toInt().coerceAtLeast(1), stroke)
+        }
+    }
+
+    // ------------------------------------------------------------------ 100%-local predictive text
+    private val predictionHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var predictionRunnable: Runnable? = null
+    private val predictionExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "elysium-predict").apply { isDaemon = true } }
+    private val predictionSequence = AtomicLong(0L)
+    @Volatile private var suppressPrediction = false
+    private var currentPredictions: List<Prediction> = emptyList()
+
+    private val predictionRowIds = intArrayOf(R.id.predictionRow0, R.id.predictionRow1, R.id.predictionRow2, R.id.predictionRow3, R.id.predictionRow4, R.id.predictionRow5)
+    private val predictionTextIds = intArrayOf(R.id.predictionText0, R.id.predictionText1, R.id.predictionText2, R.id.predictionText3, R.id.predictionText4, R.id.predictionText5)
+    private val predictionMetaIds = intArrayOf(R.id.predictionMeta0, R.id.predictionMeta1, R.id.predictionMeta2, R.id.predictionMeta3, R.id.predictionMeta4, R.id.predictionMeta5)
+    private val predictionRefineIds = intArrayOf(R.id.predictionRefine0, R.id.predictionRefine1, R.id.predictionRefine2, R.id.predictionRefine3, R.id.predictionRefine4, R.id.predictionRefine5)
+
+    private fun bindPredictiveText() {
+        for (i in predictionRowIds.indices) {
+            findViewById<LinearLayout>(predictionRowIds[i]).setOnClickListener {
+                currentPredictions.getOrNull(i)?.let { p ->
+                    hidePredictions()
+                    navigate(p.text)
+                }
+            }
+            findViewById<TextView>(predictionRefineIds[i]).setOnClickListener {
+                currentPredictions.getOrNull(i)?.let { p ->
+                    suppressPrediction = true
+                    omnibox.setText(p.text)
+                    omnibox.setSelection(omnibox.text.length)
+                    suppressPrediction = false
+                    schedulePredictions(p.text)
+                }
+            }
+        }
+        findViewById<TextView>(R.id.predictionInline).setOnClickListener {
+            val typed = omnibox.text.toString()
+            val inline = findViewById<TextView>(R.id.predictionInline).tag as? String
+            if (!inline.isNullOrBlank()) {
+                val refined = typed + inline
+                suppressPrediction = true
+                omnibox.setText(refined)
+                omnibox.setSelection(omnibox.text.length)
+                suppressPrediction = false
+                schedulePredictions(refined)
+            }
+        }
+        omnibox.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(e: android.text.Editable?) {
+                if (suppressPrediction) return
+                if (!omnibox.hasFocus()) { hidePredictions(); return }
+                schedulePredictions(e?.toString().orEmpty())
+            }
+        })
+        omnibox.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) hidePredictions() }
+    }
+
+    private fun schedulePredictions(text: String) {
+        predictionRunnable?.let { predictionHandler.removeCallbacks(it) }
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("elysium:") || text.startsWith("http://") || text.startsWith("https://")) {
+            hidePredictions()
+            return
+        }
+        val seq = predictionSequence.incrementAndGet()
+        val r = Runnable {
+            val snapshot = text
+            val priv = privateMode
+            predictionExecutor.execute {
+                val preds = try { PredictiveTextRuntime.engine.predict(snapshot, limit = 6, privateMode = priv) } catch (_: Exception) { emptyList() }
+                runOnUiThread {
+                    if (predictionSequence.get() == seq && omnibox.hasFocus() && omnibox.text.toString() == snapshot) renderPredictions(snapshot, preds)
+                }
+            }
+        }
+        predictionRunnable = r
+        predictionHandler.postDelayed(r, 60L)
+    }
+
+    private fun renderPredictions(typed: String, preds: List<Prediction>) {
+        val panel = findViewById<LinearLayout>(R.id.predictionPanel)
+        currentPredictions = preds
+        if (preds.isEmpty()) { panel.visibility = View.GONE; return }
+        val text = Color.parseColor(if (darkMode) "#F1F3F5" else "#202124")
+        val muted = Color.parseColor(if (darkMode) "#9AA0A6" else "#5F6368")
+        val accent = Color.parseColor(if (darkMode) "#8AB4F8" else "#1A73E8")
+        val surface = Color.parseColor(if (darkMode) "#1E1F24" else "#FFFFFF")
+        val border = Color.parseColor(if (darkMode) "#2D3039" else "#E2E5E9")
+        panel.background = pillDrawable(surface, border, 14f)
+        val inline = findViewById<TextView>(R.id.predictionInline)
+        val ghost = preds.firstOrNull { it.inlineSuffix.isNotEmpty() }
+        if (ghost != null) {
+            val span = android.text.SpannableString(typed.trim() + ghost.inlineSuffix)
+            span.setSpan(android.text.style.ForegroundColorSpan(muted), 0, typed.trim().length.coerceAtMost(span.length), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            span.setSpan(android.text.style.ForegroundColorSpan(accent), typed.trim().length.coerceAtMost(span.length), span.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            inline.text = android.text.TextUtils.concat("Suggested: ", span)
+            inline.tag = ghost.inlineSuffix
+            inline.setTextColor(muted)
+            inline.visibility = View.VISIBLE
+        } else {
+            inline.visibility = View.GONE
+            inline.tag = null
+        }
+        val typedLower = typed.trim().lowercase()
+        for (i in predictionRowIds.indices) {
+            val row = findViewById<LinearLayout>(predictionRowIds[i])
+            val p = preds.getOrNull(i)
+            if (p == null) { row.visibility = View.GONE; continue }
+            val tv = findViewById<TextView>(predictionTextIds[i])
+            val display = p.text
+            val sp = android.text.SpannableString(display)
+            if (display.lowercase().startsWith(typedLower) && typedLower.isNotEmpty()) {
+                sp.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), typedLower.length, display.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            tv.text = sp
+            tv.setTextColor(text)
+            val meta = findViewById<TextView>(predictionMetaIds[i])
+            meta.text = when (p.type) {
+                "url" -> p.sourceDomain ?: "site"
+                "history" -> "history"
+                "refinement" -> "refine"
+                else -> p.sourceDomain ?: ""
+            }
+            meta.setTextColor(muted)
+            findViewById<TextView>(predictionRefineIds[i]).setTextColor(accent)
+            row.visibility = View.VISIBLE
+        }
+        panel.visibility = View.VISIBLE
+    }
+
+    private fun hidePredictions() {
+        predictionSequence.incrementAndGet()
+        predictionRunnable?.let { predictionHandler.removeCallbacks(it) }
+        findViewById<LinearLayout>(R.id.predictionPanel).visibility = View.GONE
+        currentPredictions = emptyList()
+    }
+
+    private fun recordLocalSearchHistory(query: String) {
+        if (privateMode) return
+        val q = query.trim()
+        if (q.isEmpty() || q.startsWith("elysium:")) return
+        Thread {
+            try {
+                PredictiveTextRuntime.engine.recordHistory(q, privateMode = privateMode)
+                if (!Address.classify(q).let { it.startsWith("http") }) MetadataCorrelationEngine.recordSearchHistory(q, privateMode = privateMode)
+            } catch (_: Exception) { }
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun navigate(raw: String) {
+        val trimmed = raw.trim()
+        hidePredictions()
+        recordLocalSearchHistory(trimmed)
+        val next = Address.classify(trimmed)
+        when {
+            next.startsWith("elysium:") -> {
+                pendingBareDomainRaw = null
+                pendingBareDomainUrl = null
+                openInternal(next)
+            }
+            next.startsWith("gopher://", ignoreCase = true) -> {
+                pendingBareDomainRaw = null
+                pendingBareDomainUrl = null
+                openGopher(next)
+            }
+            else -> {
+                searchGeneration.incrementAndGet()
+                val cleaned = shield.stripTracking(next)
+                if (Address.isBareDomain(trimmed)) {
+                    pendingBareDomainRaw = trimmed
+                    pendingBareDomainUrl = cleaned
+                } else {
+                    pendingBareDomainRaw = null
+                    pendingBareDomainUrl = null
+                }
+                hostOf(cleaned)?.let { host -> Thread { dns.lookup(host, "race") }.start() }
+                webView.loadUrl(cleaned)
+            }
+        }
+    }
+
+    private fun openGopher(url: String) {
+        val gen = searchGeneration.incrementAndGet()
+        pageUrl = url
+        omnibox.setText(url)
+        refreshLock(url)
+        val loading = InternalPages.renderLoadingSearch(url, "organic", darkMode)
+        webView.loadDataWithBaseURL("https://elysium.local/", loading, "text/html", "utf-8", url)
+        Thread {
+            val html = try {
+                val resp = GopherClient.fetch(url)
+                for (doc in GopherClient.toDocuments(resp)) core.ingest(doc)
+                PersistentIndex.save(indexFile, core.snapshotOrganicDocs())
+                InternalPages.renderGopherResponse(resp, darkMode)
+            } catch (err: Exception) {
+                InternalPages.renderErrorPage(url, err.message ?: "Could not reach gopher host", darkMode)
+            }
+            runOnUiThread {
+                if (searchGeneration.get() == gen) {
+                    pageUrl = url
+                    webView.loadDataWithBaseURL("https://elysium.local/", html, "text/html", "utf-8", url)
+                }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun openInternal(url: String) {
+        val gen = searchGeneration.incrementAndGet()
+        pageUrl = url
+        omnibox.setText(if (url.startsWith("elysium://search")) UriQuery.param(url, "q").ifBlank { "" } else if (url == "elysium://newtab") "" else url)
+        refreshLock(url)
+        findViewById<ImageView>(R.id.favicon).apply { setImageDrawable(null); visibility = View.GONE }
+        if (url.contains("elysium://search") && UriQuery.param(url, "q").isNotBlank()) {
+            val query = UriQuery.param(url, "q")
+            lastSearchQuery = query
+            val tab = UriQuery.param(url, "tab").lowercase().takeIf { it == "compare" } ?: "organic"
+            val page = UriQuery.param(url, "page").toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val needsScrape = tab == "compare" || mixScrapedEngines
+            val loadingHtml = InternalPages.renderLoadingSearch(query, tab, darkMode)
+            webView.loadDataWithBaseURL("https://elysium.local/", loadingHtml, "text/html", "utf-8", url)
+            Thread {
+                if (tab == "organic" || mixScrapedEngines) {
+                    // Live query-driven ElysiumX² organic web scouring + outbound link crawling — ZERO search-engine scraping!
+                    OrganicCrawler.crawlForQuery(query, core, indexFile, deepCrawl = page > 1 || UriQuery.param(url, "deep") == "1", privateMode = privateMode)
+                }
+                if (needsScrape) {
+                    LiveSearch.runEphemeral(query, dns)
+                }
+                val html = InternalPages.render(url, shield, dns, core, darkMode, searchPrefs())
+                runOnUiThread {
+                    if (searchGeneration.get() == gen) {
+                        pageUrl = url
+                        webView.loadDataWithBaseURL("https://elysium.local/", html, "text/html", "utf-8", url)
+                    }
+                }
+            }.apply { isDaemon = true }.start()
+            return
+        }
+        webView.loadDataWithBaseURL("https://elysium.local/", InternalPages.render(url, shield, dns, core, darkMode, searchPrefs()), "text/html", "utf-8", url)
+    }
+
+    private fun refreshLock(url: String) {
+        val button = findViewById<ImageButton>(R.id.lock)
+        val host = hostOf(url)
+        if (!url.startsWith("https://") || host == null || host == "elysium.local") {
+            button.visibility = View.GONE
+            return
+        }
+        val inspection = WrapRuntime.inspection(host, PqcRuntime.sessions[host])
+        button.visibility = View.VISIBLE
+        val color = when (inspection.lock) {
+            "green" -> Color.parseColor("#1F8A3B")
+            "red" -> Color.parseColor("#C62828")
+            "amber" -> Color.parseColor("#C47B00")
+            else -> Color.parseColor("#800000")
+        }
+        button.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+        }
+    }
+
+    private fun showLock() {
+        val host = hostOf(pageUrl) ?: return
+        val inspection = WrapRuntime.inspection(host, PqcRuntime.sessions[host])
+        val message = buildString {
+            append(inspection.title).append("\n")
+            if (!inspection.badge.isNullOrBlank()) append(inspection.badge).append("\n\n")
+            append("TLS: ").append(inspection.tlsVersion)
+            if (developerMode) {
+                append("\n\nLeaf certificate fingerprint (pk_TLS SHA3-256): ").append(inspection.fingerprint).append("\n")
+                append("Protocol: ").append(inspection.protocolVersion ?: "n/a").append("\n")
+                append("Tier 1: ").append(inspection.algSuite ?: "n/a").append(" · zk-challenge ").append(inspection.zkChallenge ?: inspection.zkPok ?: "n/a").append("\n")
+                append("Tier 2: ").append(inspection.matchedIp ?: "n/a")
+                if (inspection.matchedPort != null) append(":").append(inspection.matchedPort)
+                append(" · ep_sha3 ").append(inspection.epSha3 ?: "n/a")
+                append(" · quorum ").append(inspection.dnsQuorum ?: "n/a").append("\n")
+                append("Tier 3: ").append(inspection.ipfsLock ?: "Not Enabled")
+                if (!inspection.ipfsCid.isNullOrBlank()) append(" · ").append(inspection.ipfsCid)
+                if (inspection.ipfsEpoch != null) append(" · epoch ").append(inspection.ipfsEpoch)
+                append("\nK_sess suite: ").append(inspection.suite ?: "none")
+            } else {
+                append("\n\nEnable Developer Mode in ⋮ menu for cryptographic handshake diagnostics.")
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Connection Security · $host")
+            .setMessage(message)
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    private fun showProxyDialog() {
+        val input = EditText(this).apply {
+            hint = "socks5://127.0.0.1:9050 or http://host:port (blank = off)"
+            setText(proxyRelaySpec)
+            isSingleLine = true
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Proxy / Relay for Search & Scrape")
+            .setMessage("Optional SOCKS5 or HTTP proxy applied to Organic crawler and Web Compare requests. Leave blank to disable.")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val spec = input.text.toString().trim()
+                if (PrivacyNetwork.configureProxy(spec)) {
+                    proxyRelaySpec = spec
+                    getSharedPreferences("elysium_prefs", MODE_PRIVATE).edit().putString("proxy_relay", spec).apply()
+                    applyTheme(darkMode, reloadInternal = false)
+                }
+            }
+            .setNeutralButton("Clear") { _, _ ->
+                PrivacyNetwork.configureProxy("")
+                proxyRelaySpec = ""
+                getSharedPreferences("elysium_prefs", MODE_PRIVATE).edit().remove("proxy_relay").apply()
+                applyTheme(darkMode, reloadInternal = false)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+    private fun hostOf(url: String): String? = HeaderSanitizer.hostOf(url)
+
+    private fun copyCoreAssets(): File {
+        val dir = File(filesDir, "core")
+        dir.mkdirs()
+        for (name in listOf("corpus.json", "facts.json", "gopher.json", "seeds.json", "blocklist.json")) {
+            val out = File(dir, name)
+            if (!out.exists()) {
+                assets.open("core/$name").use { input -> out.outputStream().use { input.copyTo(it) } }
+            }
+        }
+        return dir
+    }
+
+    private fun toggleVault() {
+        val panel = findViewById<ScrollView>(R.id.vaultPanel)
+        val open = panel.visibility != View.VISIBLE
+        panel.visibility = if (open) View.VISIBLE else View.GONE
+        if (open) {
+            if (pageUrl.startsWith("http://") || pageUrl.startsWith("https://")) {
+                findViewById<EditText>(R.id.vaultUrl).setText(pageUrl)
+            }
+            refreshVault()
+        }
+    }
+
+    private fun bindVault() {
+        findViewById<Button>(R.id.vaultClose).setOnClickListener {
+            findViewById<ScrollView>(R.id.vaultPanel).visibility = View.GONE
+        }
+        findViewById<Button>(R.id.vaultCreate).setOnClickListener {
+            try {
+                vault.create(findViewById<EditText>(R.id.vaultMaster).text.toString())
+                refreshVault("Vault created")
+            } catch (error: Exception) {
+                refreshVault(error.message ?: "create failed")
+            }
+        }
+        findViewById<Button>(R.id.vaultUnlock).setOnClickListener {
+            try {
+                vault.unlock(findViewById<EditText>(R.id.vaultMaster).text.toString())
+                refreshVault("Unlocked")
+            } catch (error: Exception) {
+                refreshVault(error.message ?: "unlock failed")
+            }
+        }
+        findViewById<Button>(R.id.vaultLock).setOnClickListener {
+            vault.lock()
+            recoveredPassword = ""
+            findViewById<TextView>(R.id.vaultResult).text = ""
+            refreshVault("Locked")
+        }
+        findViewById<Button>(R.id.vaultSave).setOnClickListener {
+            try {
+                vault.saveDerived(
+                    findViewById<EditText>(R.id.vaultUrl).text.toString(),
+                    findViewById<EditText>(R.id.vaultPassword).text.toString(),
+                )
+                refreshVault("Saved")
+            } catch (error: Exception) {
+                refreshVault(error.message ?: "save failed")
+            }
+        }
+        findViewById<Button>(R.id.vaultLookup).setOnClickListener {
+            val entry = try { vault.lookup(findViewById<EditText>(R.id.vaultUrl).text.toString()) } catch (_: Exception) { null }
+            recoveredPassword = entry?.password ?: ""
+            findViewById<TextView>(R.id.vaultResult).text = entry?.password ?: "No entry"
+        }
+        findViewById<Button>(R.id.vaultCopy).setOnClickListener {
+            if (recoveredPassword.isEmpty()) return@setOnClickListener
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("site password", recoveredPassword))
+            refreshVault("Copied site password")
+        }
+        findViewById<Button>(R.id.vaultDelete).setOnClickListener {
+            try {
+                vault.remove(findViewById<EditText>(R.id.vaultUrl).text.toString())
+                recoveredPassword = ""
+                findViewById<TextView>(R.id.vaultResult).text = ""
+                refreshVault("Deleted")
+            } catch (error: Exception) {
+                refreshVault(error.message ?: "delete failed")
+            }
+        }
+        findViewById<Button>(R.id.vaultAutofill).setOnClickListener {
+            if (recoveredPassword.isEmpty()) return@setOnClickListener
+            val escaped = recoveredPassword.replace("\\", "\\\\").replace("'", "\\'")
+            webView.evaluateJavascript(
+                "document.querySelectorAll('input[type=password]').forEach(function(el){el.value='$escaped';el.dispatchEvent(new Event('input',{bubbles:true}));});",
+                null,
+            )
+            refreshVault("Filled password fields")
+        }
+    }
+
+    private fun refreshVault(message: String? = null) {
+        val status = when {
+            !vault.exists -> "No vault yet"
+            vault.locked -> "Vault locked"
+            else -> "Vault unlocked"
+        }
+        findViewById<TextView>(R.id.vaultStatus).text = if (message == null) status else "$status · $message"
+        findViewById<TextView>(R.id.vaultEntries).text = vault.list().joinToString("\n") { it.origin }.ifBlank { "No saved sites" }
+    }
+}

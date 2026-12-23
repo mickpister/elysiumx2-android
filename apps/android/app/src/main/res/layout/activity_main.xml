@@ -1,0 +1,506 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/rootContainer"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#121316">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:id="@+id/toolbar"
+            android:layout_width="match_parent"
+            android:layout_height="54dp"
+            android:background="#1E1F24"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp">
+
+            <ImageButton
+                android:id="@+id/home"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:background="@android:color/transparent"
+                android:contentDescription="Home"
+                android:padding="2dp"
+                android:scaleType="centerInside"
+                android:src="@mipmap/ic_launcher_foreground"/>
+
+            <LinearLayout
+                android:id="@+id/omniboxPill"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginStart="6dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:background="#282A31"
+                android:gravity="center_vertical"
+                android:minWidth="200dp"
+                android:orientation="horizontal"
+                android:paddingStart="8dp"
+                android:paddingEnd="6dp">
+
+                <ImageButton
+                    android:id="@+id/lock"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:background="#800000"
+                    android:contentDescription="Connection security"
+                    android:padding="4dp"
+                    android:scaleType="centerInside"
+                    android:src="@android:drawable/ic_lock_lock"/>
+
+                <ImageView
+                    android:id="@+id/favicon"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:layout_marginStart="5dp"
+                    android:contentDescription="Site favicon"
+                    android:scaleType="fitCenter"
+                    android:visibility="gone"/>
+
+                <EditText
+                    android:id="@+id/omnibox"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:hint="Search or enter URL"
+                    android:imeOptions="actionSearch"
+                    android:inputType="textUri"
+                    android:singleLine="true"
+                    android:textColor="#F1F3F5"
+                    android:textColorHint="#9AA0A6"
+                    android:textSize="14sp"/>
+
+                <ImageButton
+                    android:id="@+id/reload"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:background="@android:color/transparent"
+                    android:contentDescription="Reload"
+                    android:padding="4dp"
+                    android:scaleType="centerInside"
+                    android:src="@android:drawable/ic_popup_sync"/>
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/themeToggle"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginEnd="4dp"
+                android:background="@android:color/transparent"
+                android:contentDescription="Toggle Dark or Light Mode"
+                android:gravity="center"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:padding="0dp"
+                android:text="☀"
+                android:textAllCaps="false"
+                android:textColor="#F1F3F5"
+                android:textSize="16sp"/>
+
+            <ImageButton
+                android:id="@+id/menu"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:background="@android:color/transparent"
+                android:contentDescription="Menu"
+                android:padding="6dp"
+                android:scaleType="centerInside"
+                android:src="@android:drawable/ic_menu_more"/>
+        </LinearLayout>
+
+        <View
+            android:id="@+id/toolbarDivider"
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#343741"/>
+
+        <ScrollView
+            android:id="@+id/vaultPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#1E1F24"
+            android:visibility="gone">
+            <LinearLayout
+                android:id="@+id/vaultContainer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="12dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingBottom="8dp">
+                    <TextView
+                        android:id="@+id/vaultStatus"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:singleLine="true"
+                        android:ellipsize="end"
+                        android:text="Password Vault · Locked"
+                        android:textColor="#F1F3F5"
+                        android:textSize="13sp"
+                        android:textStyle="bold"/>
+                    <Button
+                        android:id="@+id/vaultClose"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:minWidth="42dp"
+                        android:minHeight="42dp"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp"
+                        android:includeFontPadding="false"
+                        android:text="✕"
+                        android:textAllCaps="false"
+                        android:textColor="#9AA0A6"
+                        android:textSize="13sp"/>
+                </LinearLayout>
+
+                <EditText
+                    android:id="@+id/vaultMaster"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="42dp"
+                    android:layout_marginBottom="8dp"
+                    android:hint="Master password"
+                    android:inputType="textPassword"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:singleLine="true"
+                    android:textColor="#F1F3F5"
+                    android:textColorHint="#9AA0A6"
+                    android:textSize="13sp"/>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="10dp"
+                    android:orientation="horizontal">
+                    <Button
+                        android:id="@+id/vaultCreate"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:minHeight="40dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:minWidth="0dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp"
+                        android:includeFontPadding="false"
+                        android:text="Create"
+                        android:textAllCaps="false"
+                        android:textSize="13sp"/>
+                    <Button
+                        android:id="@+id/vaultUnlock"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:minHeight="40dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:minWidth="0dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp"
+                        android:includeFontPadding="false"
+                        android:text="Unlock"
+                        android:textAllCaps="false"
+                        android:textSize="13sp"/>
+                    <Button
+                        android:id="@+id/vaultLock"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:minHeight="40dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:minWidth="0dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp"
+                        android:includeFontPadding="false"
+                        android:text="Lock"
+                        android:textAllCaps="false"
+                        android:textSize="13sp"/>
+                </LinearLayout>
+
+                <EditText
+                    android:id="@+id/vaultUrl"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="42dp"
+                    android:layout_marginBottom="6dp"
+                    android:hint="Site URL"
+                    android:inputType="textUri"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:singleLine="true"
+                    android:textColor="#F1F3F5"
+                    android:textColorHint="#9AA0A6"
+                    android:textSize="13sp"/>
+
+                <EditText
+                    android:id="@+id/vaultPassword"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="42dp"
+                    android:layout_marginBottom="8dp"
+                    android:hint="Site password"
+                    android:inputType="textPassword"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:singleLine="true"
+                    android:textColor="#F1F3F5"
+                    android:textColorHint="#9AA0A6"
+                    android:textSize="13sp"/>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="6dp"
+                    android:orientation="horizontal">
+                    <Button
+                        android:id="@+id/vaultSave"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:minHeight="40dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:minWidth="0dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp"
+                        android:includeFontPadding="false"
+                        android:text="Save"
+                        android:textAllCaps="false"
+                        android:textSize="13sp"/>
+                    <Button
+                        android:id="@+id/vaultLookup"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:minHeight="40dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:minWidth="0dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp"
+                        android:includeFontPadding="false"
+                        android:text="Lookup"
+                        android:textAllCaps="false"
+                        android:textSize="13sp"/>
+                    <Button
+                        android:id="@+id/vaultCopy"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:minHeight="40dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:minWidth="0dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp"
+                        android:includeFontPadding="false"
+                        android:text="Copy"
+                        android:textAllCaps="false"
+                        android:textSize="13sp"/>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:orientation="horizontal">
+                    <Button
+                        android:id="@+id/vaultAutofill"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:minHeight="40dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:minWidth="0dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp"
+                        android:includeFontPadding="false"
+                        android:text="Autofill"
+                        android:textAllCaps="false"
+                        android:textSize="13sp"/>
+                    <Button
+                        android:id="@+id/vaultDelete"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:minHeight="40dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:minWidth="0dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp"
+                        android:includeFontPadding="false"
+                        android:text="Delete"
+                        android:textAllCaps="false"
+                        android:textSize="13sp"/>
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/vaultResult"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingBottom="4dp"
+                    android:textColor="#8AB4F8"
+                    android:textIsSelectable="true"
+                    android:textSize="12sp"/>
+
+                <TextView
+                    android:id="@+id/vaultEntries"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="#9AA0A6"
+                    android:textSize="12sp"/>
+            </LinearLayout>
+        </ScrollView>
+
+        <WebView
+            android:id="@+id/webview"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"/>
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/predictionPanel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:layout_marginTop="54dp"
+        android:layout_marginEnd="8dp"
+        android:background="#1E1F24"
+        android:elevation="6dp"
+        android:orientation="vertical"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp"
+        android:visibility="gone">
+
+        <TextView android:id="@+id/predictionInline" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:includeFontPadding="false" android:maxLines="1" android:paddingStart="12dp" android:paddingTop="6dp" android:paddingEnd="12dp" android:paddingBottom="6dp" android:textColor="#9AA0A6" android:textSize="12sp" android:visibility="gone"/>
+
+        <LinearLayout android:id="@+id/predictionRow0" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:minHeight="42dp" android:orientation="horizontal" android:visibility="gone">
+            <TextView android:id="@+id/predictionText0" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="2" android:paddingStart="12dp" android:paddingTop="8dp" android:paddingEnd="6dp" android:paddingBottom="8dp" android:textColor="#F1F3F5" android:textSize="14sp"/>
+            <TextView android:id="@+id/predictionMeta0" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:maxWidth="96dp" android:paddingEnd="4dp" android:textColor="#9AA0A6" android:textSize="11sp"/>
+            <TextView android:id="@+id/predictionRefine0" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="Use this suggestion in the search bar" android:gravity="center" android:text="&#8598;" android:textColor="#8AB4F8" android:textSize="18sp"/>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/predictionRow1" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:minHeight="42dp" android:orientation="horizontal" android:visibility="gone">
+            <TextView android:id="@+id/predictionText1" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="2" android:paddingStart="12dp" android:paddingTop="8dp" android:paddingEnd="6dp" android:paddingBottom="8dp" android:textColor="#F1F3F5" android:textSize="14sp"/>
+            <TextView android:id="@+id/predictionMeta1" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:maxWidth="96dp" android:paddingEnd="4dp" android:textColor="#9AA0A6" android:textSize="11sp"/>
+            <TextView android:id="@+id/predictionRefine1" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="Use this suggestion in the search bar" android:gravity="center" android:text="&#8598;" android:textColor="#8AB4F8" android:textSize="18sp"/>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/predictionRow2" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:minHeight="42dp" android:orientation="horizontal" android:visibility="gone">
+            <TextView android:id="@+id/predictionText2" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="2" android:paddingStart="12dp" android:paddingTop="8dp" android:paddingEnd="6dp" android:paddingBottom="8dp" android:textColor="#F1F3F5" android:textSize="14sp"/>
+            <TextView android:id="@+id/predictionMeta2" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:maxWidth="96dp" android:paddingEnd="4dp" android:textColor="#9AA0A6" android:textSize="11sp"/>
+            <TextView android:id="@+id/predictionRefine2" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="Use this suggestion in the search bar" android:gravity="center" android:text="&#8598;" android:textColor="#8AB4F8" android:textSize="18sp"/>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/predictionRow3" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:minHeight="42dp" android:orientation="horizontal" android:visibility="gone">
+            <TextView android:id="@+id/predictionText3" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="2" android:paddingStart="12dp" android:paddingTop="8dp" android:paddingEnd="6dp" android:paddingBottom="8dp" android:textColor="#F1F3F5" android:textSize="14sp"/>
+            <TextView android:id="@+id/predictionMeta3" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:maxWidth="96dp" android:paddingEnd="4dp" android:textColor="#9AA0A6" android:textSize="11sp"/>
+            <TextView android:id="@+id/predictionRefine3" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="Use this suggestion in the search bar" android:gravity="center" android:text="&#8598;" android:textColor="#8AB4F8" android:textSize="18sp"/>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/predictionRow4" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:minHeight="42dp" android:orientation="horizontal" android:visibility="gone">
+            <TextView android:id="@+id/predictionText4" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="2" android:paddingStart="12dp" android:paddingTop="8dp" android:paddingEnd="6dp" android:paddingBottom="8dp" android:textColor="#F1F3F5" android:textSize="14sp"/>
+            <TextView android:id="@+id/predictionMeta4" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:maxWidth="96dp" android:paddingEnd="4dp" android:textColor="#9AA0A6" android:textSize="11sp"/>
+            <TextView android:id="@+id/predictionRefine4" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="Use this suggestion in the search bar" android:gravity="center" android:text="&#8598;" android:textColor="#8AB4F8" android:textSize="18sp"/>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/predictionRow5" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:minHeight="42dp" android:orientation="horizontal" android:visibility="gone">
+            <TextView android:id="@+id/predictionText5" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="2" android:paddingStart="12dp" android:paddingTop="8dp" android:paddingEnd="6dp" android:paddingBottom="8dp" android:textColor="#F1F3F5" android:textSize="14sp"/>
+            <TextView android:id="@+id/predictionMeta5" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:maxWidth="96dp" android:paddingEnd="4dp" android:textColor="#9AA0A6" android:textSize="11sp"/>
+            <TextView android:id="@+id/predictionRefine5" android:layout_width="40dp" android:layout_height="40dp" android:contentDescription="Use this suggestion in the search bar" android:gravity="center" android:text="&#8598;" android:textColor="#8AB4F8" android:textSize="18sp"/>
+        </LinearLayout>
+    </LinearLayout>
+
+    <ScrollView
+        android:id="@+id/menuPanel"
+        android:layout_width="260dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="56dp"
+        android:layout_marginEnd="8dp"
+        android:background="#1E1F24"
+        android:elevation="8dp"
+        android:visibility="gone">
+        <LinearLayout
+            android:id="@+id/menuContainer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:padding="12dp">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="6dp"
+                android:orientation="horizontal">
+                <Button android:id="@+id/back" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:minWidth="0dp" android:minHeight="0dp" android:gravity="center" android:includeFontPadding="false" android:padding="0dp" android:text="←" android:textAllCaps="false" android:textSize="14sp"/>
+                <Button android:id="@+id/forward" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:minWidth="0dp" android:minHeight="0dp" android:gravity="center" android:includeFontPadding="false" android:padding="0dp" android:text="→" android:textAllCaps="false" android:textSize="14sp"/>
+                <Button android:id="@+id/menuReload" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:minWidth="0dp" android:minHeight="0dp" android:gravity="center" android:includeFontPadding="false" android:padding="0dp" android:text="↻" android:textAllCaps="false" android:textSize="14sp"/>
+                <Button android:id="@+id/menuHome" android:layout_width="0dp" android:layout_height="36dp" android:layout_weight="1" android:minWidth="0dp" android:minHeight="0dp" android:gravity="center" android:includeFontPadding="false" android:padding="0dp" android:text="⌂" android:textAllCaps="false" android:textSize="14sp"/>
+            </LinearLayout>
+            <TextView android:id="@+id/menuRppLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginStart="2dp" android:layout_marginTop="2dp" android:layout_marginBottom="8dp" android:includeFontPadding="false" android:paddingStart="0dp" android:paddingBottom="0dp" android:text="Results per page" android:textColor="#9AA0A6" android:textSize="11sp"/>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:orientation="horizontal">
+                <Button android:id="@+id/menuRpp10" android:layout_width="0dp" android:layout_height="wrap_content" android:minHeight="36dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:minWidth="0dp" android:paddingTop="6dp" android:paddingBottom="6dp" android:text="10" android:textAllCaps="false" android:gravity="center" android:includeFontPadding="false" android:textSize="13sp"/>
+                <Button android:id="@+id/menuRpp25" android:layout_width="0dp" android:layout_height="wrap_content" android:minHeight="36dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:minWidth="0dp" android:paddingTop="6dp" android:paddingBottom="6dp" android:text="25" android:textAllCaps="false" android:gravity="center" android:includeFontPadding="false" android:textSize="13sp"/>
+                <Button android:id="@+id/menuRpp50" android:layout_width="0dp" android:layout_height="wrap_content" android:minHeight="36dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:minWidth="0dp" android:paddingTop="6dp" android:paddingBottom="6dp" android:text="50" android:textAllCaps="false" android:gravity="center" android:includeFontPadding="false" android:textSize="13sp"/>
+                <Button android:id="@+id/menuRpp100" android:layout_width="0dp" android:layout_height="wrap_content" android:minHeight="36dp" android:layout_weight="1" android:minWidth="0dp" android:paddingTop="6dp" android:paddingBottom="6dp" android:text="100" android:textAllCaps="false" android:gravity="center" android:includeFontPadding="false" android:textSize="13sp"/>
+            </LinearLayout>
+            <Button android:id="@+id/menuSearchMode" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="Mode: ElysiumX² Only" android:textAllCaps="false" android:textSize="13sp"/>
+            <Button android:id="@+id/menuWiki" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="Wiki · How Search Works" android:textAllCaps="false" android:textSize="13sp"/>
+            <Button android:id="@+id/menuTheme" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="Light Mode" android:textAllCaps="false" android:textSize="13sp"/>
+            <Button android:id="@+id/menuVault" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="Password Vault" android:textAllCaps="false" android:textSize="13sp"/>
+            <Button android:id="@+id/menuPqc" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="PQC Security &amp; Lock" android:textAllCaps="false" android:textSize="13sp"/>
+            <Button android:id="@+id/menuDns" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="15-DNS Resolvers" android:textAllCaps="false" android:textSize="13sp"/>
+            <Button android:id="@+id/menuShield" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="Shield" android:textAllCaps="false" android:textSize="13sp"/>
+            <Button android:id="@+id/menuCookies" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="Cookie Vault" android:textAllCaps="false" android:textSize="13sp"/>
+            <Button android:id="@+id/menuProxy" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="Proxy Relay: Off" android:textAllCaps="false" android:textSize="13sp"/>
+            <Button android:id="@+id/menuDevMode" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="6dp" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="Developer Mode: Off" android:textAllCaps="false" android:textSize="13sp"/>
+            <Button android:id="@+id/menuSearch" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="start|center_vertical" android:minHeight="40dp" android:includeFontPadding="false" android:paddingStart="12dp" android:paddingTop="10dp" android:paddingEnd="12dp" android:paddingBottom="10dp" android:ellipsize="end" android:maxLines="2" android:text="Engine Status" android:textAllCaps="false" android:textSize="13sp" android:visibility="gone"/>
+        </LinearLayout>
+    </ScrollView>
+</FrameLayout>
