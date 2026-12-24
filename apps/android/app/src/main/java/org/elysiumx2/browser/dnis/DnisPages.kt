@@ -41,13 +41,14 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
     private fun stepBadge(step: Int): String =
         if (DnisRuntime.completedStep >= step) "<span class='done'>✓ complete</span>" else "<span class='muted'>pending</span>"
 
-    fun renderOnboarding(darkMode: Boolean): String {
+    fun renderOnboarding(darkMode: Boolean, actionToken: String = DnisActionGuard.token()): String {
         val rt = DnisRuntime
         val status = rt.daemonStatus()
         val o = rt.onboarding
         val sb = StringBuilder()
         sb.append("<p class='muted'>Optional Distributed Address Network ID (DNIS) hosting with the internal High-Level ZK-TLS Green Padlock. Additive to normal web surfing, the PQC overlay, Certbot lock tiers, and the password vault. Works with zero persistent network nodes.</p>")
         rt.lastError?.let { sb.append("<div class='card err'>" + escape(it) + "</div>") }
+        rt.lastActionRejected?.let { sb.append("<div class='card err'>DNIS action refused (" + escape(it) + "): state-changing DNIS actions are accepted only from this internal page with its one-time action token.</div>") }
 
         val g = DnisGenesis.canonical
         sb.append("<div class='card'><h2>Genesis Anchor · Dec 23, 2026</h2>")
@@ -59,8 +60,8 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
         sb.append("<div class='card'><h2>Step 1 · Optional DNIS Daemon " + stepBadge(1) + "</h2>")
         sb.append("<p>" + escape(status.message) + "</p>")
         sb.append("<p>Daemon: <strong>" + (if (rt.daemonEnabled) "ON" else "OFF (default)") + "</strong> · Live: <strong>" + (if (status.running) "confirmed running" else "not running") + "</strong> · Clearnet IP fallback: <strong>disabled</strong></p>")
-        if (rt.daemonEnabled) sb.append("<a class='btn off' href='elysium://dnis?action=daemon&amp;enabled=0'>Turn DNIS daemon off</a>")
-        else sb.append("<a class='btn' href='elysium://dnis?action=daemon&amp;enabled=1'>Turn DNIS daemon on</a>")
+        if (rt.daemonEnabled) sb.append("<a class='btn off' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=daemon&amp;enabled=0'>Turn DNIS daemon off</a>")
+        else sb.append("<a class='btn' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=daemon&amp;enabled=1'>Turn DNIS daemon on</a>")
         sb.append("</div>")
 
         sb.append("<div class='card'><h2>Step 2 · Network-Wide Token (Browser Handshake Certificate) " + stepBadge(2) + "</h2>")
@@ -70,13 +71,13 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
             sb.append("<p class='muted'>Private keys stay inside this browser and never enter the container.</p>")
         } else {
             sb.append("<p class='muted'>The network-wide token is minted inside the browser when you register a name in Step 3.</p>")
-            sb.append("<a class='btn" + (if (rt.daemonEnabled) "" else " off") + "' href='elysium://dnis?action=token'>Prepare network-wide token</a>")
+            sb.append("<a class='btn" + (if (rt.daemonEnabled) "" else " off") + "' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=token'>Prepare network-wide token</a>")
         }
         sb.append("</div>")
 
         sb.append("<div class='card'><h2>Step 3 · Cryptographic DNIS Name Registration " + stepBadge(3) + "</h2>")
         sb.append("<p class='muted'>Your full address <code>&lt;label&gt;.&lt;14-char-Base58-ID&gt;</code> is bound to your keys, proof-of-work, and PCHMessageStart, so it is self-unique. There is no central or persistent registry to query.</p>")
-        sb.append("<form action='elysium://dnis' method='get'><input type='hidden' name='action' value='register'/>")
+        sb.append("<form action='elysium://dnis' method='get'><input type='hidden' name='token' value='" + escape(actionToken) + "'/><input type='hidden' name='action' value='register'/>")
         sb.append("<input name='label' placeholder='name label, e.g. johnsmith' maxlength='32' value='" + escape(o?.distributedId?.substringBefore(".") ?: "") + "'/>")
         sb.append("<select name='tier'>" + listOf(150, 250, 500).joinToString("") { "<option value='" + it + "'" + (if (it == rt.selectedTierMb) " selected" else "") + ">" + it + " MB</option>" } + "</select>")
         sb.append("<button class='btn' type='submit'>Register cryptographic name</button></form>")
@@ -95,7 +96,7 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
             sb.append("<p>Repository: <a href='" + d.repositoryUrl + "'>" + d.repository + "</a> · branch <code>" + d.branch + "</code></p>")
             sb.append("<p class='muted'>Signed import descriptor digest</p><pre>" + d.descriptorDigestHex + "</pre>")
             sb.append("<p>Signature valid: <strong>" + (if (DnisOnboarding.verifyImportDescriptor(d, o.step2NetworkToken.certificate)) "yes" else "no") + "</strong></p>")
-            sb.append("<a class='btn' href='elysium://dnis?action=import'>Confirm signed container import</a>")
+            sb.append("<a class='btn' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=import'>Confirm signed container import</a>")
         } else sb.append("<p class='muted'>Available after Step 3.</p>")
         sb.append("</div>")
 
@@ -111,12 +112,12 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
             sb.append("<p class='muted'>SSH config (" + escape(c.binding.configFilePath) + ")</p><pre>" + escape(c.sshConfigSnippet) + "</pre>")
             sb.append("<p class='muted'>Connect</p><pre>" + escape(card.sshCommand) + "</pre>")
             sb.append("<p class='muted'>Termux ProxyCommand</p><pre>" + escape(card.termuxCommand) + "</pre>")
-            sb.append("<a class='btn' href='elysium://dnis?action=ssh'>Confirm SSH credential pack saved</a>")
+            sb.append("<a class='btn' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=ssh'>Confirm SSH credential pack saved</a>")
         } else sb.append("<p class='muted'>Available after Step 3.</p>")
         sb.append("</div>")
 
         sb.append("<div class='card'><h2>Step 6 · Install Your Linux Flavor inside BusyBox SSH " + stepBadge(6) + "</h2>")
-        sb.append("<p>" + DnisOnboarding.FLAVOR_ALIASES.joinToString("") { f -> "<a class='btn" + (if (f == rt.selectedFlavor) "" else " off") + "' href='elysium://dnis?action=flavor&amp;flavor=" + f + "'>" + f + "</a>" } + "</p>")
+        sb.append("<p>" + DnisOnboarding.FLAVOR_ALIASES.joinToString("") { f -> "<a class='btn" + (if (f == rt.selectedFlavor) "" else " off") + "' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=flavor&amp;flavor=" + f + "'>" + f + "</a>" } + "</p>")
         val cmd = DnisOnboarding.buildElysiumInstallCommand(rt.selectedFlavor)
         sb.append("<p class='muted'>Copy and paste inside the BusyBox SSH shell:</p><pre>" + escape(cmd.command) + "</pre></div>")
 
@@ -129,12 +130,12 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
             r.localhostSsh?.let { sb.append("<p class='muted'>Rebound BusyBox SSH: " + it.bindHost + ":" + it.port + " · synthetic bridge " + escape(r.syntheticIpv4 ?: "") + "</p>") }
         }
         if (o != null) {
-            sb.append("<a class='btn off' href='elysium://dnis?action=idle'>Simulate idle / offline</a>")
-            sb.append("<a class='btn' href='elysium://dnis?action=reconnect&amp;peers=0'>Resume (solo)</a>")
-            sb.append("<a class='btn' href='elysium://dnis?action=reconnect&amp;peers=3'>Resume (peers online)</a>")
+            sb.append("<a class='btn off' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=idle'>Simulate idle / offline</a>")
+            sb.append("<a class='btn' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=reconnect&amp;peers=0'>Resume (solo)</a>")
+            sb.append("<a class='btn' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=reconnect&amp;peers=3'>Resume (peers online)</a>")
         }
         sb.append("</div>")
-        sb.append("<p><a class='btn off' href='elysium://dnis?action=reset'>Reset DNIS onboarding</a> · <a href='https://github.com/mickpister/elysiumx2-dnis-container'>DNIS container repository</a></p>")
+        sb.append("<p><a class='btn off' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=reset'>Reset DNIS onboarding</a> · <a href='https://github.com/mickpister/elysiumx2-dnis-container'>DNIS container repository</a></p>")
         return shell("DNIS & BusyBox Container", sb.toString(), darkMode)
     }
 

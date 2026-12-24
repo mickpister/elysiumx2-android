@@ -237,6 +237,20 @@ object WrapRuntime {
                 }
                 val directionalNonces = respJson?.optBoolean("directional_nonces", false) == true
                 val serverX25519B64 = respJson?.optString("server_x25519_pub").orEmpty()
+                // N10: once the server states its TLS secret mode, the newer handshake fields it implies are required.
+                val ssTlsMode = respJson?.optString("ss_tls_mode").orEmpty().ifBlank { null }
+                val hsReject: String? = when {
+                    ssTlsMode == "x25519_ephemeral" && serverX25519B64.isBlank() -> "handshake reply omitted server_x25519_pub for ephemeral mode"
+                    serverX25519B64.isNotBlank() && ssTlsMode != null && ssTlsMode != "x25519_ephemeral" -> "handshake reply ss_tls_mode mismatch"
+                    respJson?.opt("sid") is String && !respJson!!.optString("sid").equals(hex(sid), ignoreCase = true) -> "handshake reply sid mismatch"
+                    else -> null
+                }
+                if (hsReject != null) {
+                    encapsulated.second.fill(0)
+                    x25519Priv.fill(0)
+                    modes[host] = "FAIL_CLOSED"
+                    return null
+                }
                 var usedX25519 = false
                 val ssTls = if (serverX25519B64.isNotBlank()) {
                     val serverPub = Base64.getDecoder().decode(serverX25519B64)
@@ -265,6 +279,39 @@ object WrapRuntime {
                 }
                 val keys = PqcCrypto.derive(sid, encapsulated.second, ssTls, pkTls, sigma)
                 encapsulated.second.fill(0)
+                // N10: verify sync_mac under kSync when the server offers it (older servers omit it).
+                val offeredSyncMac = respJson?.optString("sync_mac").orEmpty()
+                if (offeredSyncMac.isNotBlank()) {
+                    val offered = runCatching { Base64.getDecoder().decode(offeredSyncMac) }.getOrNull()
+                    val expected = PqcCrypto.hmacSha3(keys.kSync, PqcCrypto.concat(sid, PqcCrypto.uint64(0), PqcCrypto.sha3(pkTls)))
+                    if (offered == null || !MessageDigest.isEqual(offered, expected)) {
+                        modes[host] = "FAIL_CLOSED"
+                        return null
+                    }
+                }
+                // N10: verify the ML-DSA-65 server_hs_sig over the negotiated reply fields when advertised or present.
+                val hsSig = respJson?.optString("server_hs_sig").orEmpty()
+                val advertisesHsSig = doc.optJSONObject("handshake_capabilities")?.optBoolean("server_hs_sig", false) == true
+                if (advertisesHsSig || hsSig.isNotBlank()) {
+                    val dsaPk = runCatching { fromHex(doc.optString("ml_dsa_pk")) }.getOrNull()
+                    val sigBytes = runCatching { Base64.getDecoder().decode(hsSig) }.getOrNull()
+                    val canonical = listOf(
+                        "ELYSIUMX2-SERVER-HS-V2",
+                        hex(sid).lowercase(),
+                        hex(PqcCrypto.sha3(pkTls)).lowercase(),
+                        respJson?.optString("aead").orEmpty(),
+                        ssTlsMode ?: "pk_tls_bind",
+                        if (directionalNonces) "1" else "0",
+                        serverX25519B64,
+                        (respJson?.optInt("window", 64) ?: 64).toString(),
+                    ).joinToString("|")
+                    val okSig = hsSig.isNotBlank() && dsaPk != null && sigBytes != null &&
+                        runCatching { verifyMlDsa(dsaPk, PqcCrypto.sha3(canonical.toByteArray(Charsets.UTF_8)), sigBytes) }.getOrDefault(false)
+                    if (!okSig) {
+                        modes[host] = "FAIL_CLOSED"
+                        return null
+                    }
+                }
                 val session = WrapSession(
                     host,
                     origin,

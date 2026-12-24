@@ -432,7 +432,9 @@ object IpfsLock {
             for (url in urls) {
                 onFetch()
                 val got = fetcher?.invoke(url) ?: client?.let { fetch(it, url) }
-                if (got != null && got.isNotEmpty()) {
+                // T5: the origin well-known path serves only the CURRENT anchor, so accept a reply
+                // only when it matches the requested older CID; otherwise try the next source.
+                if (got != null && got.isNotEmpty() && Cid.matches(nextCid, got)) {
                     raw = got
                     break
                 }
@@ -440,7 +442,6 @@ object IpfsLock {
             if (raw == null) {
                 return if (requireComplete) ROGUE_REINSTALL else null
             }
-            if (!Cid.matches(nextCid, raw)) return "CIDv1 mismatch"
             val text = String(raw, Charsets.UTF_8)
             if (text.endsWith("\n") || text.endsWith("\r")) return "anchor envelope rejected"
             val env = try { JSONObject(text) } catch (_: Exception) { return "anchor envelope rejected" }

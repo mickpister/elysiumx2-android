@@ -162,7 +162,9 @@ class InterceptClient(engine: DnsEngine) {
             val host = HeaderSanitizer.hostOf(currentUrl)
             val existing = host?.let { PqcRuntime.sessions[it] }
             if (existing != null && existing.state == "ACTIVE" && existing.pkTls != null && existing.sid != null) {
-                val recalled = existing.cookies
+                // T10: sealed-vault cookies are attached only for PQC-wrapped origins; ordinary sites use the
+                // Cookie header supplied by the WebView's normal cookie store.
+                val recalled = if (!CookieProtection.isPqcWrappedOrigin(host)) emptyList() else existing.cookies
                     .filter { CookieProtection.shouldSendCookie(it, currentUrl, pageUrl, isForMainFrame) }
                     .mapNotNull { cookie ->
                         existing.openCookie(cookie.origin, cookie.name, existing.pkTls!!, existing.sid!!)?.let { "${cookie.name}=$it" }
@@ -216,9 +218,14 @@ class InterceptClient(engine: DnsEngine) {
                     val allowRotation = mode == null || mode == "UNIDIRECTIONAL"
                     val session = PqcRuntime.bindOrigin(host, tlsVersion, pkTls, ssTls, allowRotation)
                     if (session.state == "ACTIVE") {
-                        for (setCookie in response.headers("Set-Cookie")) {
-                            val parsed = CookieProtection.parseSetCookie(setCookie, currentUrl)
-                            if (parsed != null) session.sealCookie("https://$host", parsed.name, parsed.value, parsed.attributes)
+                        if (CookieProtection.isPqcWrappedOrigin(host)) {
+                            for (setCookie in response.headers("Set-Cookie")) {
+                                val parsed = CookieProtection.parseSetCookie(setCookie, currentUrl)
+                                if (parsed != null) session.sealCookie("https://$host", parsed.name, parsed.value, parsed.attributes)
+                            }
+                        } else {
+                            // T10: ordinary sites keep Set-Cookie in Android's normal cookie store.
+                            CookieProtection.storeOrdinaryCookies(currentUrl, response.headers("Set-Cookie"))
                         }
                         if (!isRedirect) {
                             val now = System.currentTimeMillis()
@@ -251,6 +258,10 @@ class InterceptClient(engine: DnsEngine) {
                     }
                 }
 
+                if (isRedirect && host != null && !CookieProtection.isPqcWrappedOrigin(host)) {
+                    // T10: keep ordinary sites' redirect Set-Cookie (e.g. login redirects) in the normal store.
+                    CookieProtection.storeOrdinaryCookies(currentUrl, response.headers("Set-Cookie"))
+                }
                 if (isRedirect) {
                     if (hop >= RedirectPolicy.MAX_REDIRECTS) {
                         throw IOException("Too many redirects (>${RedirectPolicy.MAX_REDIRECTS}) for $currentUrl")
@@ -271,6 +282,9 @@ class InterceptClient(engine: DnsEngine) {
                 val encoding = mimeHeader.substringAfter("charset=", "utf-8").substringBefore(";").trim().ifBlank { "utf-8" }
                 val outHeaders = linkedMapOf<String, String>()
                 for (name in response.headers.names()) {
+                    if (name.equals("Set-Cookie", true) && !CookieProtection.isPqcWrappedOrigin(host)) {
+                        continue
+                    }
                     if (name.equals("Content-Encoding", true) || name.equals("Content-Length", true) || name.equals("Set-Cookie", true) || name.equals("Transfer-Encoding", true) || name.equals("Connection", true) || name.equals("Keep-Alive", true) || name.equals("Location", true)) continue
                     outHeaders[name] = response.headers(name).joinToString(", ")
                 }

@@ -22,6 +22,8 @@ object DnisRuntime {
         private set
     @Volatile var lastError: String? = null
         private set
+    /** T11: reason the last elysium://dnis action was refused by the one-time action guard (null if accepted). */
+    @Volatile var lastActionRejected: String? = null
     @Volatile var lastReconnect: ReconnectAuditRecord? = null
         private set
 

@@ -4,6 +4,7 @@ import android.webkit.CookieManager
 import android.webkit.WebSettings
 import org.elysiumx2.browser.pqc.CookieAttributes
 import org.elysiumx2.browser.pqc.PqcRuntime
+import org.elysiumx2.browser.pqc.WrapRuntime
 import org.elysiumx2.browser.pqc.SealedCookie
 import org.elysiumx2.browser.vault.VaultDerive
 import org.json.JSONObject
@@ -50,8 +51,43 @@ object WebViewSecurityPolicy {
 }
 
 object CookieProtection {
+    /**
+     * T10: true only for origins served through the two-party PQC tunnel. Ordinary (non-wrapped) sites keep
+     * their cookies in Android's normal CookieManager so native POST form submissions, which WebView sends
+     * directly without shouldInterceptRequest, still carry logins, carts and form sessions.
+     */
+    fun isPqcWrappedOrigin(host: String?): Boolean {
+        if (host.isNullOrBlank()) return false
+        val mode = WrapRuntime.modes[host.lowercase()]
+        return mode == "TWO_PARTY_PQC" || mode == "IPFS_EXPIRED"
+    }
+
+    /** T10: status line shown in the lock dialog for PQC-wrapped sites about native POST form submissions. */
+    const val WRAPPED_POST_NOTICE =
+        "POST form submissions on this PQC-wrapped site are sent by the Android WebView directly and bypass the PQC tunnel; sealed cookies are not attached to them."
+
+    @Volatile var lastPostBypassHost: String? = null
+
+    fun postBypassNotice(host: String?): String? {
+        if (!isPqcWrappedOrigin(host)) return null
+        val seen = lastPostBypassHost != null && lastPostBypassHost.equals(host, ignoreCase = true)
+        return WRAPPED_POST_NOTICE + if (seen) " A POST submission from this site was observed." else ""
+    }
+
+    /** T10: writes an ordinary site's Set-Cookie headers into Android's normal cookie store. */
+    fun storeOrdinaryCookies(url: String, setCookies: List<String>) {
+        if (setCookies.isEmpty()) return
+        val manager = try { CookieManager.getInstance() } catch (_: Exception) { return }
+        for (header in setCookies) {
+            if (header.isNotBlank()) runCatching { manager.setCookie(url, header) }
+        }
+        runCatching { manager.flush() }
+    }
+
     fun sealAndClear(url: String) {
         val host = HeaderSanitizer.hostOf(url) ?: return
+        // T10: never seal or clear cookies of ordinary, non-wrapped origins.
+        if (!isPqcWrappedOrigin(host)) return
         val session = PqcRuntime.sessions[host] ?: return
         if (session.state != "ACTIVE") return
         val manager = try { CookieManager.getInstance() } catch (_: Exception) { return }
@@ -69,7 +105,15 @@ object CookieProtection {
                 )
             }
         }
-        manager.removeAllCookies(null)
+        // T10: expire only this wrapped origin's cookies instead of wiping every site's cookie store.
+        for (part in raw.split(";")) {
+            val name = part.trim().split("=", limit = 2).firstOrNull()?.trim().orEmpty()
+            if (name.isNotEmpty()) {
+                manager.setCookie(origin, "$name=; Max-Age=0; Path=/")
+                manager.setCookie(url, "$name=; Max-Age=0; Path=/")
+            }
+        }
+        manager.flush()
     }
 
     /** F27: Parse a Set-Cookie response header including SameSite, Secure, Path, Domain, and HttpOnly. */

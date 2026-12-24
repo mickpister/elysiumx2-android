@@ -306,4 +306,62 @@ class IpfsLockTest {
         assertEquals("failed", equiv.outcome)
         assertTrue(equiv.reason!!.contains("equivocation", ignoreCase = true))
     }
+
+    @Test
+    fun t5WebsiteServingCurrentAnchorForEveryRequestSameParentPassesChangedParentFails() {
+        val domain = "origin.example.com"
+        val parentA = generateParent()
+        val parentB = generateParent()
+        val childFp = "bb".repeat(32)
+        val epSha3 = "cc".repeat(32)
+        val a1 = buildAnchor(domain, parentA, epoch = 1, prevCid = null, childFp = childFp, epSha3 = epSha3)
+        val a2 = buildAnchor(domain, parentA, epoch = 2, prevCid = a1.cid, childFp = childFp, epSha3 = epSha3)
+        val a3 = buildAnchor(domain, parentA, epoch = 3, prevCid = a2.cid, childFp = childFp, epSha3 = epSha3)
+        // Changed parent at epoch 3, linked through an unreachable epoch 2 anchor of parent A.
+        val r3 = buildAnchor(domain, parentB, signer = parentA, epoch = 3, prevCid = a2.cid, childFp = childFp, epSha3 = epSha3)
+        IpfsLock.nowSeconds = { 1_900_000_500L }
+
+        fun seedEpoch1() {
+            AnchorCache.entries.clear()
+            AnchorCache.tombstones.clear()
+            AnchorCache.set(
+                domain,
+                AnchorCacheEntry(a1.cid, parentA.fp, 1, a1.expiresAt, a1.issuedAt, WrapRuntime.hex(parentA.ecCompressed), WrapRuntime.hex(parentA.mlPub)),
+            )
+        }
+
+        // Gateways hold nothing older; the website well-known path answers every older-CID request with the CURRENT anchor.
+        var originHits = 0
+        IpfsLock.fetcher = { url ->
+            when {
+                url.endsWith(a3.cid) -> a3.bytes
+                url.endsWith(r3.cid) -> r3.bytes
+                url.contains("/.well-known/elysiumx2-anchor") -> {
+                    originHits += 1
+                    a3.bytes
+                }
+                else -> null
+            }
+        }
+
+        seedEpoch1()
+        val same = IpfsLock.verify(
+            null,
+            mapOf("ipfs_cid" to a3.cid, "ipfs_exp" to a3.expiresAt.toString(), "ipfs_epoch" to "3"),
+            domain, 443, parentA.fp, childFp, epSha3, parentA.ecCompressed, parentA.mlPub,
+        )
+        assertTrue("website was consulted for the older anchor", originHits > 0)
+        assertEquals("verified", same.outcome)
+        assertEquals(3, AnchorCache.get(domain)?.epoch)
+
+        seedEpoch1()
+        val changed = IpfsLock.verify(
+            null,
+            mapOf("ipfs_cid" to r3.cid, "ipfs_exp" to r3.expiresAt.toString(), "ipfs_epoch" to "3"),
+            domain, 443, parentB.fp, childFp, epSha3, parentB.ecCompressed, parentB.mlPub,
+        )
+        assertEquals("failed", changed.outcome)
+        assertEquals(ROGUE_REINSTALL, changed.reason)
+        assertEquals(1, AnchorCache.get(domain)?.epoch)
+    }
 }

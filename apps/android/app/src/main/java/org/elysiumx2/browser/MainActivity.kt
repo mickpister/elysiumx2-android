@@ -172,7 +172,25 @@ class MainActivity : AppCompatActivity() {
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url.toString()
+                // T10: native POST navigations are sent by WebView directly; record wrapped-site bypass for the lock status.
+                if (request.method.equals("POST", true) && request.isForMainFrame) {
+                    val postHost = HeaderSanitizer.hostOf(url)
+                    if (CookieProtection.isPqcWrappedOrigin(postHost)) CookieProtection.lastPostBypassHost = postHost
+                }
                 if (!UrlSanitizer.isSafeInternalOrWebHref(url)) return true
+                if (org.elysiumx2.browser.dnis.DnisActionGuard.isDnisUrl(url)) {
+                    // T11: page-initiated DNIS navigation; state-changing actions need the internal one-time token.
+                    val referrer = request.requestHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value
+                    openInternal(
+                        url,
+                        dnisSource = org.elysiumx2.browser.dnis.DnisActionGuard.Source(
+                            isMainFrame = request.isForMainFrame,
+                            initiatorUrl = pageUrl,
+                            referrer = referrer,
+                        ),
+                    )
+                    return true
+                }
                 if (url.startsWith("elysium:")) {
                     if (url.startsWith("elysium://search")) {
                         val q = UriQuery.param(url, "q")
@@ -209,7 +227,16 @@ class MainActivity : AppCompatActivity() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val url = request.url.toString()
                 if (url.startsWith("elysium://dnis")) {
-                    org.elysiumx2.browser.dnis.DnisRuntime.handleAction(url)
+                    // T11: subresource / embedded loads never change DNIS state; main-frame loads still need the token.
+                    val referrer = request.requestHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value
+                    org.elysiumx2.browser.dnis.DnisActionGuard.applyIfAuthorized(
+                        url,
+                        org.elysiumx2.browser.dnis.DnisActionGuard.Source(
+                            isMainFrame = request.isForMainFrame,
+                            initiatorUrl = pageUrl,
+                            referrer = referrer,
+                        ),
+                    )
                     val html = org.elysiumx2.browser.dnis.DnisPages.renderOnboarding(darkMode)
                     return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(html.toByteArray()))
                 }
@@ -809,10 +836,13 @@ class MainActivity : AppCompatActivity() {
         }.apply { isDaemon = true }.start()
     }
 
-    private fun openInternal(url: String) {
+    private fun openInternal(
+        url: String,
+        dnisSource: org.elysiumx2.browser.dnis.DnisActionGuard.Source = org.elysiumx2.browser.dnis.DnisActionGuard.Source(userInitiated = true),
+    ) {
         val gen = searchGeneration.incrementAndGet()
         pageUrl = url
-        if (url.startsWith("elysium://dnis")) org.elysiumx2.browser.dnis.DnisRuntime.handleAction(url)
+        if (url.startsWith("elysium://dnis")) org.elysiumx2.browser.dnis.DnisActionGuard.applyIfAuthorized(url, dnisSource)
         omnibox.setText(if (url.startsWith("elysium://search")) UriQuery.param(url, "q").ifBlank { "" } else if (url == "elysium://newtab") "" else url)
         refreshLock(url)
         findViewById<ImageView>(R.id.favicon).apply { setImageDrawable(null); visibility = View.GONE }
@@ -1032,6 +1062,8 @@ class MainActivity : AppCompatActivity() {
             } else {
                 append("\n\nEnable Developer Mode in ⋮ menu for cryptographic handshake diagnostics.")
             }
+            // T10: make a native POST form submission that bypasses the PQC tunnel visible.
+            CookieProtection.postBypassNotice(host)?.let { append("\n\n").append(it) }
         }
         AlertDialog.Builder(this)
             .setTitle("Connection Security · $host")
