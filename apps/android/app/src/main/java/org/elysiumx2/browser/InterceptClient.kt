@@ -160,16 +160,32 @@ class InterceptClient(engine: DnsEngine) {
 
         for (hop in 0..RedirectPolicy.MAX_REDIRECTS) {
             val host = HeaderSanitizer.hostOf(currentUrl)
-            val existing = host?.let { PqcRuntime.sessions[it] }
-            if (existing != null && existing.state == "ACTIVE" && existing.pkTls != null && existing.sid != null) {
-                // T10: sealed-vault cookies are attached only for PQC-wrapped origins; ordinary sites use the
-                // Cookie header supplied by the WebView's normal cookie store.
-                val recalled = if (!CookieProtection.isPqcWrappedOrigin(host)) emptyList() else existing.cookies
-                    .filter { CookieProtection.shouldSendCookie(it, currentUrl, pageUrl, isForMainFrame) }
-                    .mapNotNull { cookie ->
-                        existing.openCookie(cookie.origin, cookie.name, existing.pkTls!!, existing.sid!!)?.let { "${cookie.name}=$it" }
+            val isWrapped = CookieProtection.isPqcWrappedOrigin(host)
+            if (isWrapped) {
+                val existing = host?.let { PqcRuntime.sessions[it] }
+                if (existing != null && existing.state == "ACTIVE" && existing.pkTls != null && existing.sid != null) {
+                    val recalled = existing.cookies
+                        .filter { CookieProtection.shouldSendCookie(it, currentUrl, pageUrl, isForMainFrame) }
+                        .mapNotNull { cookie ->
+                            existing.openCookie(cookie.origin, cookie.name, existing.pkTls!!, existing.sid!!)?.let { "${cookie.name}=$it" }
+                        }
+                    if (recalled.isNotEmpty()) currentHeaders["Cookie"] = recalled.joinToString("; ")
+                }
+            } else {
+                // Ordinary (non-wrapped) sites: WebView does not pass CookieManager cookies into
+                // shouldInterceptRequest, so read CookieManager.getCookie(currentUrl) here on every hop
+                // (including after redirects), and never attach cookies to third-party embedded requests.
+                if (CookieProtection.shouldAttachOrdinaryCookies(currentUrl, pageUrl, isForMainFrame)) {
+                    val ordinary = CookieProtection.getOrdinaryCookies(currentUrl)
+                    if (!ordinary.isNullOrBlank()) {
+                        currentHeaders.keys.removeAll { it.equals("Cookie", true) }
+                        currentHeaders["Cookie"] = ordinary
+                    } else if (hop > 0) {
+                        currentHeaders.keys.removeAll { it.equals("Cookie", true) }
                     }
-                if (recalled.isNotEmpty()) currentHeaders["Cookie"] = recalled.joinToString("; ")
+                } else {
+                    currentHeaders.keys.removeAll { it.equals("Cookie", true) }
+                }
             }
 
             if (host != null && currentUrl.startsWith("https://") && (WrapRuntime.modes[host] == "TWO_PARTY_PQC" || WrapRuntime.modes[host] == "IPFS_EXPIRED")) {
@@ -223,9 +239,6 @@ class InterceptClient(engine: DnsEngine) {
                                 val parsed = CookieProtection.parseSetCookie(setCookie, currentUrl)
                                 if (parsed != null) session.sealCookie("https://$host", parsed.name, parsed.value, parsed.attributes)
                             }
-                        } else {
-                            // T10: ordinary sites keep Set-Cookie in Android's normal cookie store.
-                            CookieProtection.storeOrdinaryCookies(currentUrl, response.headers("Set-Cookie"))
                         }
                         if (!isRedirect) {
                             val now = System.currentTimeMillis()
@@ -258,8 +271,8 @@ class InterceptClient(engine: DnsEngine) {
                     }
                 }
 
-                if (isRedirect && host != null && !CookieProtection.isPqcWrappedOrigin(host)) {
-                    // T10: keep ordinary sites' redirect Set-Cookie (e.g. login redirects) in the normal store.
+                if (host != null && !CookieProtection.isPqcWrappedOrigin(host)) {
+                    // T10: keep ordinary sites' Set-Cookie (HTTP, HTTPS, and redirects) in Android's normal store.
                     CookieProtection.storeOrdinaryCookies(currentUrl, response.headers("Set-Cookie"))
                 }
                 if (isRedirect) {

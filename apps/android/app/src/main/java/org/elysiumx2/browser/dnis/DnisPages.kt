@@ -128,7 +128,28 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
         val sb = StringBuilder()
         sb.append("<p class='muted'>Optional Distributed Address Network ID (DNIS) hosting with the internal High-Level ZK-TLS Green Padlock. Additive to normal web surfing, the PQC overlay, Certbot lock tiers, and the password vault. Works with zero persistent network nodes.</p>")
         rt.lastError?.let { sb.append("<div class='card err'>" + escape(it) + "</div>") }
-        rt.lastActionRejected?.let { sb.append("<div class='card err'>DNIS action refused (" + escape(it) + "): state-changing DNIS actions are accepted only from this internal page with its one-time action token.</div>") }
+        rt.lastActionRejected?.let { sb.append("<div class='card err'>DNIS action refused (" + escape(it) + "): state-changing DNIS actions are accepted only from this internal page with its session action token.</div>") }
+        rt.pendingExternalPrompt?.let { prompt ->
+            sb.append("<div class='card' id='dnis-external-prompt' style='border:2px solid #C47B00'><h2 style='color:#C47B00'>External website requested a DNIS action</h2>")
+            sb.append("<p>Website <code>" + escape(prompt.origin) + "</code> asked to run DNIS action <strong>" + escape(prompt.action) + "</strong>. Key export is never allowed from websites.</p>")
+            sb.append("<p><a class='btn' href='" + act(actionToken, "action=approve-external") + "'>Allow</a>")
+            sb.append("<a class='btn off' href='" + act(actionToken, "action=deny-external") + "'>Cancel</a></p></div>")
+        }
+        rt.pendingConfirmation?.let { conf ->
+            val currentId = o?.distributedId ?: "current identity"
+            val verb = if (conf.action == "reset") "reset and clear" else "replace"
+            val confirmQuery = if (conf.action == "reset") {
+                "action=reset&amp;confirmed=1"
+            } else {
+                val encLabel = java.net.URLEncoder.encode(conf.label ?: "", "UTF-8")
+                "action=register&amp;label=" + escape(encLabel) + "&amp;tier=" + (conf.tierMb ?: rt.selectedTierMb) + "&amp;flavor=" + escape(conf.flavor ?: rt.selectedFlavor) + "&amp;confirmed=1"
+            }
+            sb.append("<div class='card' id='dnis-replace-confirm' style='border:2px solid #C62828'><h2 class='err'>Confirm replacing existing DNIS identity</h2>")
+            sb.append("<p>You already have an active DNIS identity (<code>" + escape(currentId) + "</code>). Continuing will " + verb + " your existing keys and credentials. Export your keys first if you want to keep a backup.</p>")
+            sb.append("<p>" + exportButtons(actionToken) + "</p>")
+            sb.append("<p><a class='btn' href='" + act(actionToken, confirmQuery) + "'>Confirm " + (if (conf.action == "reset") "Reset Identity" else "Replace Identity") + "</a>")
+            sb.append("<a class='btn off' href='" + act(actionToken, "action=cancel-confirm") + "'>Cancel</a></p></div>")
+        }
         sb.append(preparationBanner())
 
         val g = DnisGenesis.canonical

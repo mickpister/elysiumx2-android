@@ -13,7 +13,7 @@ import kotlin.concurrent.thread
  * so the redirect tests use this ServerSocket-based stand-in instead.
  */
 class LocalHttpServer {
-    class Exchange(val method: String, val path: String) {
+    class Exchange(val method: String, val path: String, val requestHeaders: Map<String, String> = emptyMap()) {
         val responseHeaders = Headers()
         var status = 200
         var body: ByteArray = ByteArray(0)
@@ -77,10 +77,16 @@ class LocalHttpServer {
             val method = parts[0]
             val target = parts[1]
             var length = 0
+            val reqHeaders = LinkedHashMap<String, String>()
             for (line in lines.drop(1)) {
                 val idx = line.indexOf(':')
-                if (idx > 0 && line.substring(0, idx).trim().equals("Content-Length", true)) {
-                    length = line.substring(idx + 1).trim().toIntOrNull() ?: 0
+                if (idx > 0) {
+                    val k = line.substring(0, idx).trim()
+                    val v = line.substring(idx + 1).trim()
+                    reqHeaders[k.lowercase()] = v
+                    if (k.equals("Content-Length", true)) {
+                        length = v.toIntOrNull() ?: 0
+                    }
                 }
             }
             if (length > 0) {
@@ -94,7 +100,7 @@ class LocalHttpServer {
             }
             val path = target.substringBefore('?')
             val handler = routes[path]
-            val ex = Exchange(method, target)
+            val ex = Exchange(method, target, reqHeaders)
             if (handler == null) {
                 ex.status = 404
             } else {

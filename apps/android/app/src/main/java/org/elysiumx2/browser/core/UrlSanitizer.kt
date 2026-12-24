@@ -152,6 +152,9 @@ object UrlSanitizer {
         val lower = trimmed.lowercase()
         if (BLOCKED_SCHEMES.any { lower.startsWith(it) }) return false
         if (lower.startsWith("elysium://")) return true
+        if (lower.startsWith("dnis://") || lower.startsWith("elysium-irc://")) {
+            return org.elysiumx2.browser.dnis.DnisAddress.parse(trimmed) != null
+        }
         return isSafeWebUrl(trimmed)
     }
 

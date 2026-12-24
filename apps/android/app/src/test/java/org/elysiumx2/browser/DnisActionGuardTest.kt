@@ -5,7 +5,7 @@ import org.elysiumx2.browser.dnis.DnisPages
 import org.elysiumx2.browser.dnis.DnisRuntime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -25,7 +25,7 @@ class DnisActionGuardTest {
         "elysium://dnis?" + (token?.let { "token=$it&" } ?: "") + extra
 
     @Test
-    fun internalPageEmbedsCurrentOneTimeTokenInEveryAction() {
+    fun internalPageEmbedsSessionTokenInEveryAction() {
         val html = DnisPages.renderOnboarding(true)
         val token = DnisActionGuard.token()
         assertTrue(html.contains("token=$token"))
@@ -33,26 +33,18 @@ class DnisActionGuardTest {
     }
 
     @Test
-    fun validTokenFromInternalPageSucceedsAndRotates() {
-        val before = DnisActionGuard.token()
-        val decision = DnisActionGuard.applyIfAuthorized(action(), internalPage)
-        assertEquals(true, decision?.allowed)
+    fun sessionTokenStaysStableAcrossMultipleClicksBackAndSecondView() {
+        val sessionToken = DnisActionGuard.token()
+        val first = DnisActionGuard.applyIfAuthorized(action("action=daemon&enabled=1", sessionToken), internalPage)
+        assertEquals(true, first?.allowed)
         assertTrue(DnisRuntime.daemonEnabled)
-        assertNotEquals(before, DnisActionGuard.token())
-        assertNull(DnisRuntime.lastActionRejected)
-    }
+        assertEquals("token must remain stable for the browser session", sessionToken, DnisActionGuard.token())
 
-    @Test
-    fun replayOfUsedTokenIsRejectedWithZeroStateChange() {
-        val url = action()
-        assertEquals(true, DnisActionGuard.applyIfAuthorized(url, internalPage)?.allowed)
-        assertTrue(DnisRuntime.daemonEnabled)
-        val current = DnisActionGuard.token()
-        val replay = DnisActionGuard.applyIfAuthorized(url.replace("enabled=1", "enabled=0"), internalPage)
-        assertEquals(false, replay?.allowed)
-        assertEquals("invalid-token", replay?.reason)
-        assertTrue("replay must not turn the daemon off", DnisRuntime.daemonEnabled)
-        assertEquals("rejection must not rotate the token", current, DnisActionGuard.token())
+        // Clicking another button (or after Back / in a second tab) with the same session token succeeds
+        val second = DnisActionGuard.applyIfAuthorized(action("action=daemon&enabled=0", sessionToken), internalPage)
+        assertEquals(true, second?.allowed)
+        assertFalse(DnisRuntime.daemonEnabled)
+        assertNull(DnisRuntime.lastActionRejected)
     }
 
     @Test
@@ -67,27 +59,95 @@ class DnisActionGuardTest {
     }
 
     @Test
-    fun externalHttpPageAndReferrerAreRejectedEvenWithValidToken() {
-        val current = DnisActionGuard.token()
-        val fromSite = DnisActionGuard.applyIfAuthorized(action(), DnisActionGuard.Source(initiatorUrl = "https://evil.example/page"))
-        assertEquals("external-initiator", fromSite?.reason)
-        val fromHttp = DnisActionGuard.applyIfAuthorized(action(), DnisActionGuard.Source(initiatorUrl = "http://evil.example/"))
-        assertEquals("external-initiator", fromHttp?.reason)
-        val referrer = DnisActionGuard.applyIfAuthorized(action(), DnisActionGuard.Source(initiatorUrl = null, referrer = "https://evil.example/"))
-        assertEquals("external-referrer", referrer?.reason)
-        assertFalse(DnisRuntime.daemonEnabled)
-        assertEquals(current, DnisActionGuard.token())
+    fun externalWebsiteTopLevelNonExportShowsAllowPromptAndExecutesOnlyOnAllow() {
+        val fromSite = DnisActionGuard.applyIfAuthorized(
+            action("action=daemon&enabled=1", token = null),
+            DnisActionGuard.Source(isMainFrame = true, initiatorUrl = "https://partner.example/page"),
+        )
+        assertEquals(false, fromSite?.allowed)
+        assertEquals(true, fromSite?.needsPrompt)
+        assertFalse("must not execute before user clicks Allow", DnisRuntime.daemonEnabled)
+        assertNotNull(DnisRuntime.pendingExternalPrompt)
+        assertEquals("https://partner.example", DnisRuntime.pendingExternalPrompt?.origin)
+
+        val html = DnisPages.renderOnboarding(true)
+        assertTrue(html.contains("dnis-external-prompt"))
+        assertTrue(html.contains("https://partner.example"))
+        assertTrue(html.contains("action=approve-external"))
+        assertTrue(html.contains("action=deny-external"))
+
+        // User clicks Allow
+        val approve = DnisActionGuard.applyIfAuthorized(action("action=approve-external"), internalPage)
+        assertEquals(true, approve?.allowed)
+        assertTrue(DnisRuntime.daemonEnabled)
+        assertNull(DnisRuntime.pendingExternalPrompt)
     }
 
     @Test
-    fun embeddedAndSubresourceRequestsAreRejectedEvenWithValidToken() {
-        val current = DnisActionGuard.token()
+    fun externalWebsiteKeyExportIsAlwaysHardBlockedWithNoPrompt() {
+        DnisActionGuard.applyIfAuthorized(action("action=daemon&enabled=1"), internalPage)
+        DnisActionGuard.applyIfAuthorized(action("action=register&label=alice"), internalPage)
+
+        val exportFromSite = DnisActionGuard.applyIfAuthorized(
+            action("action=export&what=private", token = null),
+            DnisActionGuard.Source(isMainFrame = true, initiatorUrl = "https://evil.example/"),
+        )
+        assertEquals(false, exportFromSite?.allowed)
+        assertEquals(false, exportFromSite?.needsPrompt)
+        assertEquals("external-export-blocked", exportFromSite?.reason)
+        assertNull(DnisRuntime.pendingExternalPrompt)
+        assertNull(DnisRuntime.pendingExport)
+    }
+
+    @Test
+    fun embeddedAndSubresourceRequestsAreHardBlockedEvenWithValidToken() {
         val sub = DnisActionGuard.applyIfAuthorized(action(), DnisActionGuard.Source(isMainFrame = false, initiatorUrl = "elysium://dnis"))
         assertEquals("embedded-content", sub?.reason)
+        assertEquals(false, sub?.needsPrompt)
         val subExternal = DnisActionGuard.applyIfAuthorized(action(), DnisActionGuard.Source(isMainFrame = false, initiatorUrl = "https://evil.example/"))
         assertEquals(false, subExternal?.allowed)
+        assertEquals(false, subExternal?.needsPrompt)
         assertFalse(DnisRuntime.daemonEnabled)
-        assertEquals(current, DnisActionGuard.token())
+    }
+
+    @Test
+    fun registerAndResetRequireConfirmationAndOfferKeyExportWhenIdentityExists() {
+        DnisActionGuard.applyIfAuthorized(action("action=daemon&enabled=1"), internalPage)
+        DnisActionGuard.applyIfAuthorized(action("action=register&label=alice"), internalPage)
+        val originalId = DnisRuntime.onboarding?.distributedId
+        assertNotNull(originalId)
+
+        // Second register without confirmed=1 must NOT replace identity; must show confirm + export offer
+        DnisActionGuard.applyIfAuthorized(action("action=register&label=bob"), internalPage)
+        assertEquals(originalId, DnisRuntime.onboarding?.distributedId)
+        assertEquals("register", DnisRuntime.pendingConfirmation?.action)
+        val confirmHtml = DnisPages.renderOnboarding(true)
+        assertTrue(confirmHtml.contains("dnis-replace-confirm"))
+        assertTrue(confirmHtml.contains("Export Private Key"))
+        assertTrue(confirmHtml.contains("confirmed=1"))
+
+        // Confirmed register replaces identity
+        DnisActionGuard.applyIfAuthorized(action("action=register&label=bob&confirmed=1"), internalPage)
+        assertTrue(DnisRuntime.onboarding?.distributedId?.startsWith("bob.") == true)
+        assertNull(DnisRuntime.pendingConfirmation)
+
+        // Reset without confirmed=1 must NOT wipe identity
+        val bobId = DnisRuntime.onboarding?.distributedId
+        DnisActionGuard.applyIfAuthorized(action("action=reset"), internalPage)
+        assertEquals(bobId, DnisRuntime.onboarding?.distributedId)
+        assertEquals("reset", DnisRuntime.pendingConfirmation?.action)
+
+        // Confirmed reset wipes identity
+        DnisActionGuard.applyIfAuthorized(action("action=reset&confirmed=1"), internalPage)
+        assertNull(DnisRuntime.onboarding)
+        assertNull(DnisRuntime.pendingConfirmation)
+    }
+
+    @Test
+    fun guardNeverRestrictsHostedWebsiteUrlsOrButtons() {
+        assertFalse(DnisActionGuard.isDnisUrl("https://example.com/submit?action=reset"))
+        assertFalse(DnisActionGuard.isDnisUrl("dnis://alice.123456789abcde/form?action=register"))
+        assertNull(DnisActionGuard.applyIfAuthorized("https://example.com/form?action=register", DnisActionGuard.Source(initiatorUrl = "https://example.com/")))
     }
 
     @Test

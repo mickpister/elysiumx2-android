@@ -39,6 +39,30 @@ object DnisRuntime {
     @Volatile var scrollToWizardScript: Boolean = false
     @Volatile var lastExportNote: String? = null
 
+    data class PendingConfirmation(
+        val action: String,
+        val label: String? = null,
+        val tierMb: Int? = null,
+        val flavor: String? = null,
+    )
+
+    data class PendingExternalPrompt(
+        val origin: String,
+        val action: String,
+        val url: String,
+    )
+
+    /** Shown when Register or Reset would replace an existing DNIS identity; offers key export first. */
+    @Volatile var pendingConfirmation: PendingConfirmation? = null
+    /** Shown when a visible top-level navigation from an external website asks for a non-export DNIS action. */
+    @Volatile var pendingExternalPrompt: PendingExternalPrompt? = null
+
+    @Synchronized
+    fun requestExternalPrompt(origin: String, action: String, url: String) {
+        if (DnisActionGuard.isExportAction(url)) return
+        pendingExternalPrompt = PendingExternalPrompt(origin, action, url)
+    }
+
     fun allModulesChecked(): Boolean = moduleChecks.all { it }
 
     fun wizardParams(): DnisWizard.Params? = onboarding?.let { DnisWizard.paramsFor(it, selectedFlavor, selectedTierMb) }
@@ -72,6 +96,8 @@ object DnisRuntime {
         pendingClipboardScript = null
         scrollToWizardScript = false
         lastExportNote = null
+        pendingConfirmation = null
+        pendingExternalPrompt = null
     }
 
     @Synchronized
@@ -163,8 +189,15 @@ object DnisRuntime {
                     if (!daemonEnabled) { lastError = "Turn on the optional DNIS daemon first (Step 1)."; return }
                     val label = (p["label"] ?: pendingLabel ?: "").trim().lowercase()
                     if (!DnisPch.isValidLabel(label)) { lastError = "Invalid name label. Use 1-32 chars: a-z, 0-9, hyphen."; return }
-                    p["tier"]?.toIntOrNull()?.let { if (it in listOf(150, 250, 500)) selectedTierMb = it }
-                    p["flavor"]?.lowercase()?.let { if (it in DnisOnboarding.FLAVOR_ALIASES) selectedFlavor = it }
+                    val requestedTier = p["tier"]?.toIntOrNull()?.takeIf { it in listOf(150, 250, 500) } ?: selectedTierMb
+                    val requestedFlavor = p["flavor"]?.lowercase()?.takeIf { it in DnisOnboarding.FLAVOR_ALIASES } ?: selectedFlavor
+                    if (onboarding != null && p["confirmed"] != "1") {
+                        pendingConfirmation = PendingConfirmation("register", label, requestedTier, requestedFlavor)
+                        return
+                    }
+                    pendingConfirmation = null
+                    selectedTierMb = requestedTier
+                    selectedFlavor = requestedFlavor
                     val result = DnisOnboarding.runGuidedBrowserOnboarding(
                         label, selectedTierMb, selectedFlavor, daemonEnabled = daemonEnabled, daemonAlive = daemonAlive, sshMux = sshMux,
                     )
@@ -223,7 +256,26 @@ object DnisRuntime {
                 }
                 "reconnect" -> onboarding?.let { resume(it, p["peers"]?.toIntOrNull() ?: 0) }
                 "idle" -> goIdle()
-                "reset" -> reset()
+                "reset" -> {
+                    if (onboarding != null && p["confirmed"] != "1") {
+                        pendingConfirmation = PendingConfirmation("reset")
+                        return
+                    }
+                    reset()
+                }
+                "cancel-confirm" -> {
+                    pendingConfirmation = null
+                }
+                "approve-external" -> {
+                    val prompt = pendingExternalPrompt
+                    pendingExternalPrompt = null
+                    if (prompt != null && !DnisActionGuard.isExportAction(prompt.url)) {
+                        handleAction(prompt.url)
+                    }
+                }
+                "deny-external" -> {
+                    pendingExternalPrompt = null
+                }
             }
         } catch (e: Exception) {
             lastError = e.message ?: "DNIS action failed"

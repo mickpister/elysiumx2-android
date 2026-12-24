@@ -150,8 +150,10 @@ class DnisWizardOverhaulTest {
         val f = DnisRuntime.takePendingExport()
         assertNotNull(f)
         assertTrue(f!!.content.contains("PRIVATE KEY"))
-        // replay rejected
-        assertEquals(false, DnisActionGuard.applyIfAuthorized(act("action=export&what=private", token), internalPage)!!.allowed)
+        // session-scoped token stays valid across Back / second view, while invalid token is rejected
+        assertEquals(true, DnisActionGuard.applyIfAuthorized(act("action=export&what=private", token), internalPage)!!.allowed)
+        assertNotNull(DnisRuntime.takePendingExport())
+        assertEquals(false, DnisActionGuard.applyIfAuthorized(act("action=export&what=private", "wrong-token"), internalPage)!!.allowed)
         assertNull(DnisRuntime.takePendingExport())
         assertTrue(DnisActionGuard.isActionUrl("elysium://dnis?action=connect"))
     }

@@ -74,9 +74,33 @@ object CookieProtection {
         return WRAPPED_POST_NOTICE + if (seen) " A POST submission from this site was observed." else ""
     }
 
+    /** Test hook for reading ordinary cookies without Android's CookieManager runtime. */
+    @Volatile var ordinaryCookieSupplier: ((String) -> String?)? = null
+
+    /** Test hook for storing ordinary Set-Cookie headers without Android's CookieManager runtime. */
+    @Volatile var ordinaryCookieWriter: ((String, List<String>) -> Unit)? = null
+
+    /** Reads an ordinary (non-wrapped) site's cookies from Android's normal CookieManager. */
+    fun getOrdinaryCookies(url: String): String? {
+        ordinaryCookieSupplier?.let { return it(url)?.takeIf { c -> c.isNotBlank() } }
+        val manager = try { CookieManager.getInstance() } catch (_: Exception) { return null }
+        return runCatching { manager.getCookie(url) }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Ordinary-site first-party check: attach CookieManager cookies on top-level main-frame
+     * navigations and same-site subresources, never on third-party embedded requests.
+     */
+    fun shouldAttachOrdinaryCookies(requestUrl: String, pageUrl: String?, isForMainFrame: Boolean): Boolean {
+        if (isForMainFrame) return true
+        if (pageUrl.isNullOrBlank()) return false
+        return isSameSite(requestUrl, pageUrl)
+    }
+
     /** T10: writes an ordinary site's Set-Cookie headers into Android's normal cookie store. */
     fun storeOrdinaryCookies(url: String, setCookies: List<String>) {
         if (setCookies.isEmpty()) return
+        ordinaryCookieWriter?.let { it(url, setCookies); return }
         val manager = try { CookieManager.getInstance() } catch (_: Exception) { return }
         for (header in setCookies) {
             if (header.isNotBlank()) runCatching { manager.setCookie(url, header) }
