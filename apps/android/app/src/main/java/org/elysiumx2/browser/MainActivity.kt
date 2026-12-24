@@ -836,6 +836,51 @@ class MainActivity : AppCompatActivity() {
         }.apply { isDaemon = true }.start()
     }
 
+    // ---- DNIS wizard export / clipboard (only reachable through T11-authorized elysium://dnis actions) ----
+    private var pendingDnisExport: org.elysiumx2.browser.dnis.DnisWizard.ExportFile? = null
+
+    private val dnisExportLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        val file = pendingDnisExport
+        pendingDnisExport = null
+        if (uri == null || file == null) {
+            org.elysiumx2.browser.dnis.DnisRuntime.lastExportNote = "Export cancelled. Nothing was saved."
+        } else {
+            try {
+                contentResolver.openOutputStream(uri, "wt")?.use { it.write(file.content.toByteArray(Charsets.UTF_8)) }
+                    ?: throw java.io.IOException("Unable to open the chosen location")
+                org.elysiumx2.browser.dnis.DnisRuntime.lastExportNote = "Saved " + file.filename + " to the location you chose."
+            } catch (e: Exception) {
+                org.elysiumx2.browser.dnis.DnisRuntime.lastExportNote = "Export failed: " + (e.message ?: "unknown error")
+            }
+        }
+        if (pageUrl.startsWith("elysium://dnis")) openInternal("elysium://dnis")
+    }
+
+    private fun handleDnisWizardNativeEffects() {
+        val rt = org.elysiumx2.browser.dnis.DnisRuntime
+        rt.takePendingClipboardScript()?.let { script ->
+            try {
+                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("ElysiumX2 DNIS Wizard Complete Script", script))
+            } catch (_: Exception) {
+            }
+        }
+        rt.takePendingExport()?.let { file ->
+            pendingDnisExport = file
+            try {
+                dnisExportLauncher.launch(file.filename)
+            } catch (e: Exception) {
+                pendingDnisExport = null
+                rt.lastExportNote = "Export failed: " + (e.message ?: "unknown error")
+            }
+        }
+        if (rt.scrollToWizardScript) {
+            webView.postDelayed({
+                try { webView.evaluateJavascript("(function(){var e=document.getElementById('wizard-complete-script');if(e){e.scrollIntoView();}})()", null) } catch (_: Exception) { }
+            }, 400)
+        }
+    }
+
     private fun openInternal(
         url: String,
         dnisSource: org.elysiumx2.browser.dnis.DnisActionGuard.Source = org.elysiumx2.browser.dnis.DnisActionGuard.Source(userInitiated = true),
@@ -843,6 +888,7 @@ class MainActivity : AppCompatActivity() {
         val gen = searchGeneration.incrementAndGet()
         pageUrl = url
         if (url.startsWith("elysium://dnis")) org.elysiumx2.browser.dnis.DnisActionGuard.applyIfAuthorized(url, dnisSource)
+        if (url.startsWith("elysium://dnis")) runOnUiThread { handleDnisWizardNativeEffects() }
         omnibox.setText(if (url.startsWith("elysium://search")) UriQuery.param(url, "q").ifBlank { "" } else if (url == "elysium://newtab") "" else url)
         refreshLock(url)
         findViewById<ImageView>(R.id.favicon).apply { setImageDrawable(null); visibility = View.GONE }

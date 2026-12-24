@@ -53,7 +53,16 @@ class LocalhostSshMultiplexer {
     fun allocateBinding(handle: String, distributedId: String, sshUser: String = "elysium", homeDir: String = "~"): LocalhostSshBinding {
         val cleanHandle = handle.trim().lowercase().replace(Regex("[^a-z0-9-]"), "-")
         val canonicalId = DnisPch.normalizeDistributedId(distributedId)
-        bindings[cleanHandle]?.let { return it }
+        bindings[cleanHandle]?.let { existing ->
+            if (existing.distributedId == canonicalId) return existing
+            // Same label registered again with a new distributed ID: keep the port, rebind the ID.
+            val rebound = existing.copy(
+                distributedId = canonicalId,
+                termuxProxyCommand = "dnis-termux proxy --id " + canonicalId + " --port " + existing.port,
+            )
+            bindings[cleanHandle] = rebound
+            return rebound
+        }
         val port = nextPort++
         val configFilePath = homeDir + "/.ssh/config.d/elysium-" + cleanHandle + ".conf"
         val b = LocalhostSshBinding(

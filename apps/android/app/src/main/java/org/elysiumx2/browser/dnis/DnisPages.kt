@@ -39,7 +39,87 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
     }
 
     private fun stepBadge(step: Int): String =
-        if (DnisRuntime.completedStep >= step) "<span class='done'>✓ complete</span>" else "<span class='muted'>pending</span>"
+        if (DnisRuntime.completedStep >= step) {
+            if (step >= 4) "<span class='done'>✓ parameters prepared — not yet built on device</span>" else "<span class='done'>✓ complete</span>"
+        } else "<span class='muted'>pending</span>"
+
+    private fun act(actionToken: String, query: String): String =
+        "elysium://dnis?token=" + escape(actionToken) + "&amp;" + query
+
+    /** Honest notice: the browser prepares parameters only. */
+    private fun preparationBanner(): String =
+        "<div class='card' style='border:2px solid #C47B00'><h2 style='color:#C47B00'>⚠ The browser prepares parameters only — it does not build the container</h2>" +
+            "<p><strong>" + escape(DnisWizard.UPFRONT_BANNER) + "</strong></p>" +
+            "<p class='muted'>" + escape(DnisWizard.PREPARATION_NOTICE) + "</p></div>"
+
+    private fun exportButtons(actionToken: String): String =
+        "<a class='btn' href='" + act(actionToken, "action=export&amp;what=private") + "'>Export Private Key</a>" +
+            "<a class='btn off' href='" + act(actionToken, "action=export&amp;what=public") + "'>Export Public Key (.pub)</a>" +
+            "<a class='btn off' href='" + act(actionToken, "action=export&amp;what=script") + "'>Export Complete Script (.sh)</a>"
+
+    private fun placementGuide(label: String): String {
+        val sb = StringBuilder()
+        sb.append("<h2 style='font-size:14px;margin-top:10px'>Where each key and file goes in Termux</h2>")
+        sb.append("<p class='muted'>The Wizard Complete Script places all of these automatically. If you exported the files yourself, put them here:</p>")
+        sb.append("<table style='width:100%;border-collapse:collapse;font-size:12px'>")
+        for (g in DnisWizard.keyPlacementGuide(label)) {
+            sb.append("<tr><td style='vertical-align:top;padding:4px 6px 4px 0'><strong>" + escape(g.title) + "</strong><br><span class='muted'>" + escape(g.purpose) + "</span></td>")
+            sb.append("<td style='vertical-align:top;padding:4px 0'><code>" + escape(g.path) + "</code><br><span class='muted'>" + escape(g.permissions) + "</span></td></tr>")
+        }
+        sb.append("</table>")
+        sb.append("<p class='muted'>Also run <code>chmod 700 ~/.ssh ~/.ssh/config.d</code>. Private key → <code>~/.ssh/elysium_" + escape(DnisWizard.sanitizeLabel(label)) + "_ed25519</code>; public key → <code>~/.ssh/elysium_" + escape(DnisWizard.sanitizeLabel(label)) + "_ed25519.pub</code> and the container's <code>authorized_keys</code>.</p>")
+        return sb.toString()
+    }
+
+    private fun moduleChecklist(actionToken: String): String {
+        val rt = DnisRuntime
+        val sb = StringBuilder()
+        sb.append("<div class='card' id='modules'><h2>Module Checklist · All Modules Go</h2>")
+        sb.append("<p class='muted'>Check off each module yourself. The Connect button unlocks only when every module is checkmarked. Checking modules does not build anything: the local container is built only when you run the Wizard Complete Script in Termux.</p>")
+        DnisWizard.MODULES.forEachIndexed { i, m ->
+            val checked = rt.moduleChecks[i]
+            val n = i + 1
+            if (checked) {
+                sb.append("<p><a class='btn' style='background:#1F8A3B;color:#fff' href='" + act(actionToken, "action=module&amp;m=" + n + "&amp;checked=0") + "'>☑</a> " + escape(m) + "</p>")
+            } else {
+                sb.append("<p><a class='btn off' href='" + act(actionToken, "action=module&amp;m=" + n + "&amp;checked=1") + "'>☐</a> " + escape(m) + "</p>")
+            }
+        }
+        val count = rt.moduleChecks.count { it }
+        if (rt.allModulesChecked() && rt.onboarding != null) {
+            sb.append("<p><a class='btn' style='background:#1F8A3B;color:#fff' href='" + act(actionToken, "action=connect") + "'>All Modules Go — Connect</a></p>")
+        } else {
+            sb.append("<p><span class='btn off' aria-disabled='true' style='opacity:.5'>Connect (locked — " + count + "/" + DnisWizard.MODULES.size + " modules checked)</span></p>")
+        }
+        rt.connectStatus?.let { sb.append("<p class='done'>" + escape(it) + "</p><p class='muted'>The Wizard Complete Script was copied to the clipboard and is shown below. Nothing is listening on 127.0.0.1:" + (rt.onboarding?.step5BusyBoxSshCredentials?.binding?.port ?: 2222) + " until the script has run in Termux.</p>") }
+        sb.append("</div>")
+        return sb.toString()
+    }
+
+    private fun wizardCompleteScript(actionToken: String): String {
+        val rt = DnisRuntime
+        val sb = StringBuilder()
+        val scroll = rt.scrollToWizardScript
+        rt.scrollToWizardScript = false
+        sb.append("<div class='card' id='wizard-complete-script'" + (if (scroll || rt.connectStatus != null) " style='border:2px solid #1F8A3B'" else "") + "><h2>Wizard Complete Script · Termux (Android)</h2>")
+        sb.append("<div style='border:2px solid #C62828;border-radius:8px;padding:8px;margin:6px 0'><strong class='err'>" + escape(DnisWizard.CLIPBOARD_WARNING) + "</strong></div>")
+        val o = rt.onboarding
+        if (o == null) {
+            sb.append("<p class='muted'>Available after Step 3. Once your DNIS identity, SSH keys and container parameters are prepared, the single all-inclusive Termux script appears here for copy-paste.</p></div>")
+            return sb.toString()
+        }
+        val params = DnisWizard.paramsFor(o, rt.selectedFlavor, rt.selectedTierMb)
+        val script = DnisWizard.buildScript(params)
+        sb.append("<p>This one script installs Termux dependencies (<code>openssh git nodejs-lts proot busybox curl tar</code>), places your SSH keys and config, clones and builds <code>elysiumx2-dnis-container</code>, writes your prepared container parameters, starts the localhost <code>127.0.0.1:" + params.port + "</code> SSH listener, and connects. Copy it and paste it into Termux, or export it as <code>" + escape(DnisWizard.scriptFilename(params.label)) + "</code>.</p>")
+        sb.append("<p><a class='btn' href='" + act(actionToken, "action=copy-script") + "'>Copy Complete Script</a>")
+        sb.append("<a class='btn off' href='" + act(actionToken, "action=export&amp;what=script") + "'>Export .sh</a></p>")
+        rt.lastExportNote?.let { sb.append("<p class='done'>" + escape(it) + "</p>") }
+        sb.append("<pre id='wizard-script-text'>" + escape(script) + "</pre>")
+        sb.append("<p class='muted'>Prefer files? Save <code>" + escape(DnisWizard.scriptFilename(params.label)) + "</code> with Export .sh (for example into Termux's shared storage), then in Termux run <code>termux-setup-storage</code> once and <code>sh ~/storage/downloads/" + escape(DnisWizard.scriptFilename(params.label)) + "</code>.</p>")
+        sb.append("</div>")
+        if (scroll) sb.append("<p><a id='wizard-scroll-target' href='#wizard-complete-script'>↓ Wizard Complete Script</a></p>")
+        return sb.toString()
+    }
 
     fun renderOnboarding(darkMode: Boolean, actionToken: String = DnisActionGuard.token()): String {
         val rt = DnisRuntime
@@ -49,6 +129,7 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
         sb.append("<p class='muted'>Optional Distributed Address Network ID (DNIS) hosting with the internal High-Level ZK-TLS Green Padlock. Additive to normal web surfing, the PQC overlay, Certbot lock tiers, and the password vault. Works with zero persistent network nodes.</p>")
         rt.lastError?.let { sb.append("<div class='card err'>" + escape(it) + "</div>") }
         rt.lastActionRejected?.let { sb.append("<div class='card err'>DNIS action refused (" + escape(it) + "): state-changing DNIS actions are accepted only from this internal page with its one-time action token.</div>") }
+        sb.append(preparationBanner())
 
         val g = DnisGenesis.canonical
         sb.append("<div class='card'><h2>Genesis Anchor · Dec 23, 2026</h2>")
@@ -90,17 +171,17 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
         }
         sb.append("</div>")
 
-        sb.append("<div class='card'><h2>Step 4 · Import elysiumx2-dnis-container " + stepBadge(4) + "</h2>")
+        sb.append("<div class='card'><h2>Step 4 · Container Repository Parameters (elysiumx2-dnis-container) " + stepBadge(4) + "</h2>")
         if (o != null) {
             val d = o.step4ImportDescriptor
             sb.append("<p>Repository: <a href='" + d.repositoryUrl + "'>" + d.repository + "</a> · branch <code>" + d.branch + "</code></p>")
             sb.append("<p class='muted'>Signed import descriptor digest</p><pre>" + d.descriptorDigestHex + "</pre>")
             sb.append("<p>Signature valid: <strong>" + (if (DnisOnboarding.verifyImportDescriptor(d, o.step2NetworkToken.certificate)) "yes" else "no") + "</strong></p>")
-            sb.append("<a class='btn' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=import'>Confirm signed container import</a>")
+            sb.append("<p class='muted'>Parameters prepared — not yet built on device. The repository is cloned and built only when the Wizard Complete Script runs in Termux.</p><a class='btn' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=import'>Confirm signed container import parameters</a>")
         } else sb.append("<p class='muted'>Available after Step 3.</p>")
         sb.append("</div>")
 
-        sb.append("<div class='card'><h2>Step 5 · BusyBox localhost SSH Credential Pack " + stepBadge(5) + "</h2>")
+        sb.append("<div class='card'><h2>Step 5 · BusyBox localhost SSH Credential Pack (parameters) " + stepBadge(5) + "</h2>")
         if (o != null) {
             val c = o.step5BusyBoxSshCredentials
             val card = c.nameCard
@@ -108,11 +189,13 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
             sb.append("<p>Endpoint: <code>" + escape(card.localhostEndpoint) + "</code> (localhost only, key-only, password auth disabled)</p>")
             sb.append("<p class='muted'>Pinned BusyBox host key fingerprint</p><pre>" + escape(c.pinnedHostKeyFingerprint) + "</pre>")
             sb.append("<p class='muted'>Ed25519 client public key</p><pre>" + escape(c.clientPublicKeyPem) + "</pre>")
-            sb.append("<p class='muted'>Ed25519 client private key (keep private)</p><pre>" + escape(c.clientPrivateKeyPem) + "</pre>")
+            sb.append("<p class='muted'>Ed25519 client private key (keep private)</p>" + exportButtons(actionToken) + "<pre>" + escape(c.clientPrivateKeyPem) + "</pre>")
+            sb.append("<p class='muted'>SSH keys &amp; config prepared — run the Wizard Complete Script below to install, build, and start <code>127.0.0.1:" + c.binding.port + "</code>. Nothing is listening on that port yet.</p>")
             sb.append("<p class='muted'>SSH config (" + escape(c.binding.configFilePath) + ")</p><pre>" + escape(c.sshConfigSnippet) + "</pre>")
             sb.append("<p class='muted'>Connect</p><pre>" + escape(card.sshCommand) + "</pre>")
             sb.append("<p class='muted'>Termux ProxyCommand</p><pre>" + escape(card.termuxCommand) + "</pre>")
-            sb.append("<a class='btn' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=ssh'>Confirm SSH credential pack saved</a>")
+            sb.append(placementGuide(o.distributedId.substringBefore(".")))
+            sb.append("<a class='btn' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=ssh'>Confirm SSH credential pack parameters saved</a>")
         } else sb.append("<p class='muted'>Available after Step 3.</p>")
         sb.append("</div>")
 
@@ -135,6 +218,8 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
             sb.append("<a class='btn' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=reconnect&amp;peers=3'>Resume (peers online)</a>")
         }
         sb.append("</div>")
+        sb.append(moduleChecklist(actionToken))
+        sb.append(wizardCompleteScript(actionToken))
         sb.append("<p><a class='btn off' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=reset'>Reset DNIS onboarding</a> · <a href='https://github.com/mickpister/elysiumx2-dnis-container'>DNIS container repository</a></p>")
         return shell("DNIS & BusyBox Container", sb.toString(), darkMode)
     }

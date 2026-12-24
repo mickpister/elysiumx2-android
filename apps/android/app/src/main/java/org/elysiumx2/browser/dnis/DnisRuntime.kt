@@ -27,6 +27,29 @@ object DnisRuntime {
     @Volatile var lastReconnect: ReconnectAuditRecord? = null
         private set
 
+    /** Wizard overhaul: user checkmarks for the "All Modules Go" Connect gate (5 modules). */
+    val moduleChecks: BooleanArray = BooleanArray(DnisWizard.MODULES.size)
+    /** Status shown after the user presses the gated Connect button. */
+    @Volatile var connectStatus: String? = null
+    /** Set when an authorized export action asks the native UI to open the Android save dialog. */
+    @Volatile var pendingExport: DnisWizard.ExportFile? = null
+    /** Set when an authorized Connect / Copy Complete Script action asks the native UI to copy the script. */
+    @Volatile var pendingClipboardScript: String? = null
+    /** Set when Connect asks the page to scroll to the Wizard Complete Script. */
+    @Volatile var scrollToWizardScript: Boolean = false
+    @Volatile var lastExportNote: String? = null
+
+    fun allModulesChecked(): Boolean = moduleChecks.all { it }
+
+    fun wizardParams(): DnisWizard.Params? = onboarding?.let { DnisWizard.paramsFor(it, selectedFlavor, selectedTierMb) }
+
+    /** Consumes the pending export request (native UI only). */
+    @Synchronized
+    fun takePendingExport(): DnisWizard.ExportFile? = pendingExport.also { pendingExport = null }
+
+    @Synchronized
+    fun takePendingClipboardScript(): String? = pendingClipboardScript.also { pendingClipboardScript = null }
+
     val reconnect = DnisReconnectManager()
     private val sshMux = LocalhostSshMultiplexer()
     private val certificates = HashMap<String, Pair<HighLevelZkTlsCertificate, EpochRollupEngine?>>()
@@ -43,6 +66,12 @@ object DnisRuntime {
         lastReconnect = null
         certificates.clear()
         reconnect.goOffline()
+        moduleChecks.fill(false)
+        connectStatus = null
+        pendingExport = null
+        pendingClipboardScript = null
+        scrollToWizardScript = false
+        lastExportNote = null
     }
 
     @Synchronized
@@ -161,6 +190,36 @@ object DnisRuntime {
                     if (f !in DnisOnboarding.FLAVOR_ALIASES) { lastError = "Unknown flavor."; return }
                     selectedFlavor = f
                     onboarding?.let { completedStep = maxOf(completedStep, 6) }
+                }
+                "module" -> {
+                    val idx = (p["m"]?.toIntOrNull() ?: 0) - 1
+                    if (idx in moduleChecks.indices) {
+                        moduleChecks[idx] = p["checked"] != "0"
+                        connectStatus = null
+                    }
+                }
+                "connect" -> {
+                    val o = onboarding
+                    when {
+                        o == null -> lastError = "Register a cryptographic DNIS name first (Step 3) so the container parameters can be prepared."
+                        !allModulesChecked() -> lastError = "Check off every module first. Connect unlocks only when all modules are checkmarked."
+                        else -> {
+                            pendingClipboardScript = DnisWizard.buildScript(DnisWizard.paramsFor(o, selectedFlavor, selectedTierMb))
+                            scrollToWizardScript = true
+                            connectStatus = "All modules go — paste into Termux to build, start 127.0.0.1:" + o.step5BusyBoxSshCredentials.binding.port + ", and connect"
+                        }
+                    }
+                }
+                "copy-script" -> {
+                    val o = onboarding ?: run { lastError = "Register a cryptographic DNIS name first (Step 3)."; return }
+                    pendingClipboardScript = DnisWizard.buildScript(DnisWizard.paramsFor(o, selectedFlavor, selectedTierMb))
+                    lastExportNote = "Wizard Complete Script copied. Paste it into Termux, then clear your clipboard and keyboard / OS clipboard history."
+                }
+                "export" -> {
+                    val file = DnisWizard.exportFile(p["what"], onboarding, selectedFlavor, selectedTierMb)
+                    if (file == null) { lastError = "Nothing to export yet. Register a cryptographic DNIS name first (Step 3)."; return }
+                    pendingExport = file
+                    lastExportNote = "Choose where to save " + file.filename + " in the Android file picker."
                 }
                 "reconnect" -> onboarding?.let { resume(it, p["peers"]?.toIntOrNull() ?: 0) }
                 "idle" -> goIdle()
