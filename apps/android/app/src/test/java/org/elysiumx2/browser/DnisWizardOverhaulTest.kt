@@ -11,7 +11,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.io.File
 
 class DnisWizardOverhaulTest {
     private val internalPage = DnisActionGuard.Source(isMainFrame = true, initiatorUrl = "elysium://dnis")
@@ -79,7 +78,6 @@ class DnisWizardOverhaulTest {
         prepare()
         val p = DnisRuntime.wizardParams()!!
         val s = DnisWizard.buildScript(p)
-        File("/workspace/pss138-termux-script.sh").writeText(s)
         assertTrue(s.startsWith("#!/usr/bin/env sh"))
         assertTrue(s.contains("pkg update -y"))
         assertTrue(s.contains("pkg install -y openssh git nodejs-lts proot busybox curl tar"))
