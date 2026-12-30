@@ -57,7 +57,7 @@ object InternalPages {
             url.contains("elysium://model") -> modelBody(core)
             url.contains("elysium://dnis") -> return org.elysiumx2.browser.dnis.DnisPages.renderOnboarding(darkMode)
             url.contains("elysium://dns") -> dnsBody(dns)
-            url.contains("elysium://shield") -> shieldBody()
+            url.contains("elysium://shield") -> shieldBody(shield)
             url.contains("elysium://pqc") || url.contains("elysium://security") -> pqcBody()
             url.contains("elysium://cookies") -> cookieBody()
             url.contains("elysium://vault") -> "<div class='card'><p>URL-bound PQC-encrypted password vault. Open Password Vault from the menu.</p></div>"
@@ -373,8 +373,9 @@ object InternalPages {
         return "<div class='card'><p>${dns.resolvers.size} parallel DoH resolvers configured.</p></div><table><thead><tr><th>Resolver</th><th>IP</th><th>DoH Endpoint</th></tr></thead><tbody>$rows</tbody></table>"
     }
 
-    private fun shieldBody(): String {
-        return "<div class='card'><p>ElysiumX² Shield blocks trackers and strips tracking query parameters on every navigation.</p></div>"
+    private fun shieldBody(shield: ShieldEngine): String {
+        val blocked = shield.shouldBlock("https://doubleclick.net/track")
+        return "<div class='card'><p>ElysiumX² Shield blocks trackers and strips tracking query parameters on every navigation (tracker filter active: <strong>" + (if (blocked) "yes" else "ready") + "</strong>).</p></div>"
     }
 
     private fun pqcBody(): String {

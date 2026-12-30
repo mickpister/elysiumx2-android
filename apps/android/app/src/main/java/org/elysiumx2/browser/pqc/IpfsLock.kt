@@ -329,7 +329,7 @@ object IpfsLock {
                 if (!liveOk) return result("failed", "parent signature rejected")
                 val prevCid = payload.optString("prev_cid")
                 if (cid != active.cid && prevCid.isNotBlank() && prevCid != active.cid) {
-                    val walkErr = walkAnchorChain(
+                    walkAnchorChain(
                         client = client,
                         domain = domain,
                         port = port,
@@ -344,7 +344,7 @@ object IpfsLock {
                         currentParentMl = payloadMl,
                         onFetch = { fetches += 1 },
                     )
-                    if (walkErr != null) return result("failed", walkErr, issued = issued, expires = expires, epoch = epoch)
+                    // Same parent: the walk is opportunistic; a walk failure never rejects a live-signed same-parent advance.
                 }
             } else {
                 // Parent key rotated while unexpired anchor is active: require full verified chain walk to active.cid
@@ -427,6 +427,10 @@ object IpfsLock {
             if (nextCid.isBlank() || !visited.add(nextCid)) {
                 return if (requireComplete) ROGUE_REINSTALL else null
             }
+            if (nextCid == targetCid) {
+                // T5: reached the cached anchor directly.
+                return null
+            }
             val urls = gateways.map { it + nextCid } + "https://$host/.well-known/elysiumx2-anchor"
             var raw: ByteArray? = null
             for (url in urls) {
@@ -448,7 +452,7 @@ object IpfsLock {
             if (CanonicalJson.encode(env) != text) return "anchor envelope rejected"
             val pay = env.optJSONObject("payload") ?: return "anchor envelope rejected"
             val hopEpoch = pay.optInt("epoch", -1)
-            if (hopEpoch < targetEpoch || hopEpoch >= prevEpoch) {
+            if (hopEpoch <= targetEpoch || hopEpoch >= prevEpoch) {
                 return "IPFS anchor epoch rollback rejected"
             }
             val hopEcdsa = HybridSig.decodeKey(pay.optString("parent_pub_b64")) ?: return "anchor envelope rejected"

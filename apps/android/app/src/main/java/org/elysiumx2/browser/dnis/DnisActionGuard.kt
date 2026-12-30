@@ -21,6 +21,8 @@ object DnisActionGuard {
         val initiatorUrl: String? = null,
         val referrer: String? = null,
         val userInitiated: Boolean = false,
+        /** Browser tab that issued the navigation (prompts are kept per tab). */
+        val tabId: String = DnisRuntime.MAIN_TAB,
     )
 
     data class Decision(
@@ -73,6 +75,23 @@ object DnisActionGuard {
         if (lower.contains("dnis-export")) return true
         val act = actionName(url)
         return act == "export" || act == "copy-script"
+    }
+
+    /**
+     * Removes any confirmed query parameter from an external dnis-action URL before the Allow prompt,
+     * so a website can never pre-confirm an identity replacement / reset on the user's behalf.
+     */
+    fun stripExternalConfirmation(url: String): String {
+        val hash = if (url.contains("#")) "#" + url.substringAfter("#") else ""
+        val beforeHash = url.substringBefore("#")
+        if (!beforeHash.contains("?")) return url
+        val path = beforeHash.substringBefore("?")
+        val kept = beforeHash.substringAfter("?").split("&").filter { pair ->
+            if (pair.isEmpty()) return@filter false
+            val k = try { URLDecoder.decode(pair.substringBefore("="), "UTF-8") } catch (_: Exception) { pair.substringBefore("=") }
+            k.lowercase() != "confirmed"
+        }
+        return path + (if (kept.isEmpty()) "" else "?" + kept.joinToString("&")) + hash
     }
 
     fun actionToken(url: String): String? = queryParam(url, "token")?.takeIf { it.isNotEmpty() }
@@ -158,10 +177,12 @@ object DnisActionGuard {
                 DnisRuntime.lastActionRejected = null
             }
             decision.needsPrompt -> {
+                val sanitized = stripExternalConfirmation(url)
                 DnisRuntime.requestExternalPrompt(
                     origin = decision.requestingOrigin ?: "external website",
-                    action = actionName(url) ?: "unknown",
-                    url = url,
+                    action = actionName(sanitized) ?: "unknown",
+                    url = sanitized,
+                    tabId = source.tabId,
                 )
                 DnisRuntime.lastActionRejected = null
             }

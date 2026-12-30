@@ -459,21 +459,27 @@ export async function verifyIpfsLock(input: {
     for (let hop = 0; hop < MAX_CHAIN_WALK_HOPS; hop++) {
       if (!nextCid || visited.has(nextCid)) return requireComplete ? ROGUE_REINSTALL : null;
       visited.add(nextCid);
+      // T5 S1b: the origin well-known path serves only the CURRENT anchor, so a reply is accepted only
+      // when it matches the requested older CID; otherwise try the remaining sources. If no source
+      // returns matching bytes, the hop is unreachable (opportunistic for the same parent).
+      if (nextCid === active!.cid) {
+        // Reached the cached anchor directly.
+        return null;
+      }
       let raw: Uint8Array | null = null;
       for (const url of anchorUrls(nextCid, input.live.domain, input.live.port)) {
         fetches += 1;
         const got = await fetchBytes(url);
-        if (got && got.length) {
+        if (got && got.length && cidMatchesContent(nextCid, got)) {
           raw = got;
           break;
         }
       }
       if (!raw) return requireComplete ? ROGUE_REINSTALL : null;
-      if (!cidMatchesContent(nextCid, raw)) return "CIDv1 mismatch";
       const hopEnv = parseAnchorEnvelope(raw);
       if (!hopEnv) return "anchor envelope rejected";
       const hopPay = hopEnv.payload;
-      if (hopPay.epoch < active!.epoch || hopPay.epoch >= prevEpoch) {
+      if (hopPay.epoch <= active!.epoch || hopPay.epoch >= prevEpoch) {
         return "IPFS anchor epoch rollback rejected";
       }
       const hopEcdsa = decodePublicKey(hopPay.parent_pub_b64);
@@ -506,6 +512,7 @@ export async function verifyIpfsLock(input: {
     return requireComplete ? ROGUE_REINSTALL : null;
   };
 
+  let rotationChainVerified = false;
   if (active && now <= active.expires_at) {
     if (payload.epoch < active.epoch) {
       return empty("failed", "IPFS anchor epoch rollback rejected", { issuedAt, expiresAt, epoch: payload.epoch });
@@ -522,8 +529,8 @@ export async function verifyIpfsLock(input: {
     if (sameParentKeys) {
       if (!liveSigOk) return empty("failed", "parent signature rejected");
       if (input.dns.ipfsCid !== active.cid && payload.prev_cid && payload.prev_cid !== active.cid) {
-        const walkErr = await walkChain(false);
-        if (walkErr) return empty("failed", walkErr, { issuedAt, expiresAt, epoch: payload.epoch });
+        // Same parent: the walk is opportunistic; a walk failure never rejects a live-signed same-parent advance.
+        await walkChain(false);
       }
     } else {
       if (payload.prev_cid === active.cid) {
@@ -533,6 +540,8 @@ export async function verifyIpfsLock(input: {
         const walkErr = await walkChain(true);
         if (walkErr) return empty("failed", ROGUE_REINSTALL, { issuedAt, expiresAt, epoch: payload.epoch });
       }
+      // The rotated anchor is authorized by the verified chain back to the cached parent.
+      rotationChainVerified = true;
     }
   } else if (!liveSigOk) {
     return empty("failed", "parent signature rejected");
@@ -543,7 +552,7 @@ export async function verifyIpfsLock(input: {
     return empty("failed", "epoch handoff rejected");
   }
 
-  if (!liveSigOk && !(active && payload.prev_cid === active.cid)) {
+  if (!liveSigOk && !rotationChainVerified && !(active && payload.prev_cid === active.cid)) {
     return empty("failed", "parent signature rejected");
   }
 

@@ -4,8 +4,9 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 
 /**
- * In-browser DNIS runtime: optional daemon toggle (off by default), reconnect manager,
- * locally held High-Level ZK-TLS certificates, and the guided 6-step onboarding state.
+ * In-browser DNIS runtime: real live /health state (no cosmetic booleans), in-app daemon
+ * foreground service triggers, Termux RUN_COMMAND fallback, VPN/proxy awareness, ZK discoverability,
+ * locally held High-Level ZK-TLS certificates, and guided onboarding state.
  * Pure Kotlin/JVM so it is unit-testable without Android.
  */
 object DnisRuntime {
@@ -22,22 +23,42 @@ object DnisRuntime {
         private set
     @Volatile var lastError: String? = null
         private set
-    /** T11: reason the last elysium://dnis action was refused by the one-time action guard (null if accepted). */
     @Volatile var lastActionRejected: String? = null
     @Volatile var lastReconnect: ReconnectAuditRecord? = null
         private set
 
-    /** Wizard overhaul: user checkmarks for the "All Modules Go" Connect gate (5 modules). */
     val moduleChecks: BooleanArray = BooleanArray(DnisWizard.MODULES.size)
-    /** Status shown after the user presses the gated Connect button. */
     @Volatile var connectStatus: String? = null
-    /** Set when an authorized export action asks the native UI to open the Android save dialog. */
     @Volatile var pendingExport: DnisWizard.ExportFile? = null
-    /** Set when an authorized Connect / Copy Complete Script action asks the native UI to copy the script. */
     @Volatile var pendingClipboardScript: String? = null
-    /** Set when Connect asks the page to scroll to the Wizard Complete Script. */
     @Volatile var scrollToWizardScript: Boolean = false
     @Volatile var lastExportNote: String? = null
+
+    /** Real live /health probe results (green ONLY on real HTTP 200). */
+    @Volatile var dnisHealth: DnisGateway.HealthResult? = null
+    @Volatile var ircHealth: DnisGateway.HealthResult? = null
+    @Volatile var lastTokenChecks: DnisGateway.RouterChecks? = null
+    @Volatile var daemonStatusNote: String? = null
+    @Volatile var ircStatusNote: String? = null
+
+    /** Live VPN / proxy detection updated by MainActivity via ConnectivityManager. */
+    @Volatile var vpnActive: Boolean = false
+    @Volatile var proxyActive: Boolean = false
+    @Volatile var termuxInstalled: Boolean = false
+    @Volatile var batteryUnrestricted: Boolean = false
+
+    /** Native side-effect requests consumed by MainActivity on the UI thread. */
+    @Volatile var pendingStartInAppDaemon: Boolean = false
+    @Volatile var pendingStartInAppIrc: Boolean = false
+    @Volatile var pendingTermuxScript: String? = null
+    @Volatile var pendingPollTarget: String? = null // "dnis" | "irc"
+    @Volatile var pendingRequestBatteryUnrestricted: Boolean = false
+    @Volatile var pendingOpenUrl: String? = null
+
+    @Volatile var zkDiscoverable: Boolean? = null
+    @Volatile var discoverabilityNote: String? = null
+    @Volatile var ircLabel: String = IrcWizard.DEFAULT_LABEL
+    @Volatile var ircPort: Int = DnisGateway.IRC_PORT
 
     data class PendingConfirmation(
         val action: String,
@@ -46,33 +67,46 @@ object DnisRuntime {
         val flavor: String? = null,
     )
 
+    const val MAIN_TAB = "main"
+
     data class PendingExternalPrompt(
         val origin: String,
         val action: String,
         val url: String,
+        val tabId: String = MAIN_TAB,
     )
 
-    /** Shown when Register or Reset would replace an existing DNIS identity; offers key export first. */
+    @Volatile var activeTabId: String = MAIN_TAB
     @Volatile var pendingConfirmation: PendingConfirmation? = null
-    /** Shown when a visible top-level navigation from an external website asks for a non-export DNIS action. */
-    @Volatile var pendingExternalPrompt: PendingExternalPrompt? = null
+    private val pendingExternalPrompts = LinkedHashMap<String, PendingExternalPrompt>()
+
+    val pendingExternalPrompt: PendingExternalPrompt?
+        get() = synchronized(this) { pendingExternalPrompts[activeTabId] }
 
     @Synchronized
-    fun requestExternalPrompt(origin: String, action: String, url: String) {
-        if (DnisActionGuard.isExportAction(url)) return
-        pendingExternalPrompt = PendingExternalPrompt(origin, action, url)
+    fun pendingExternalPromptFor(tabId: String): PendingExternalPrompt? = pendingExternalPrompts[tabId]
+
+    @Synchronized
+    fun requestExternalPrompt(origin: String, action: String, url: String, tabId: String = activeTabId) {
+        val sanitized = DnisActionGuard.stripExternalConfirmation(url)
+        if (DnisActionGuard.isExportAction(sanitized)) return
+        pendingExternalPrompts[tabId] = PendingExternalPrompt(origin, action, sanitized, tabId)
+    }
+
+    @Synchronized
+    private fun clearPendingExternalPrompts() {
+        pendingExternalPrompts.clear()
     }
 
     fun allModulesChecked(): Boolean = moduleChecks.all { it }
 
     fun wizardParams(): DnisWizard.Params? = onboarding?.let { DnisWizard.paramsFor(it, selectedFlavor, selectedTierMb) }
 
-    /** Consumes the pending export request (native UI only). */
-    @Synchronized
-    fun takePendingExport(): DnisWizard.ExportFile? = pendingExport.also { pendingExport = null }
-
-    @Synchronized
-    fun takePendingClipboardScript(): String? = pendingClipboardScript.also { pendingClipboardScript = null }
+    @Synchronized fun takePendingExport(): DnisWizard.ExportFile? = pendingExport.also { pendingExport = null }
+    @Synchronized fun takePendingClipboardScript(): String? = pendingClipboardScript.also { pendingClipboardScript = null }
+    @Synchronized fun takePendingTermuxScript(): String? = pendingTermuxScript.also { pendingTermuxScript = null }
+    @Synchronized fun takePendingPollTarget(): String? = pendingPollTarget.also { pendingPollTarget = null }
+    @Synchronized fun takePendingOpenUrl(): String? = pendingOpenUrl.also { pendingOpenUrl = null }
 
     val reconnect = DnisReconnectManager()
     private val sshMux = LocalhostSshMultiplexer()
@@ -97,7 +131,56 @@ object DnisRuntime {
         scrollToWizardScript = false
         lastExportNote = null
         pendingConfirmation = null
-        pendingExternalPrompt = null
+        dnisHealth = null
+        ircHealth = null
+        lastTokenChecks = null
+        daemonStatusNote = null
+        ircStatusNote = null
+        pendingStartInAppDaemon = false
+        pendingStartInAppIrc = false
+        pendingTermuxScript = null
+        pendingPollTarget = null
+        pendingRequestBatteryUnrestricted = false
+        pendingOpenUrl = null
+        clearPendingExternalPrompts()
+    }
+
+    /** Must be called off the main UI thread. Probes /health on 17777 and updates live state. */
+    fun probeDnisHealth(): DnisGateway.HealthResult {
+        val h = DnisGateway.dnisHealth()
+        dnisHealth = h
+        daemonAlive = h.ok
+        if (h.ok) {
+            daemonEnabled = true
+            if (completedStep < 1) completedStep = 1
+            h.payload?.let { p ->
+                if (p.has("zkDiscoverable")) zkDiscoverable = p.optBoolean("zkDiscoverable")
+            }
+            daemonStatusNote = "Confirmed live on 127.0.0.1:" + DnisGateway.ROUTER_PORT + " (HTTP 200)."
+        } else {
+            daemonStatusNote = "Daemon not reachable on 127.0.0.1:" + DnisGateway.ROUTER_PORT + ": " + (h.error ?: "no response")
+        }
+        return h
+    }
+
+    /** Must be called off the main UI thread. Probes /health on 17780 and updates live IRC state. */
+    fun probeIrcHealth(): DnisGateway.HealthResult {
+        val h = DnisGateway.ircHealth()
+        ircHealth = h
+        ircStatusNote = if (h.ok) {
+            "Confirmed live on 127.0.0.1:" + DnisGateway.IRC_PORT + " (HTTP 200)."
+        } else {
+            "IRC daemon not reachable on 127.0.0.1:" + DnisGateway.IRC_PORT + ": " + (h.error ?: "no response")
+        }
+        return h
+    }
+
+    /** Refreshes DNIS /health, discoverability, and registration off the main thread. */
+    fun refreshGatewayState() {
+        val h = probeDnisHealth()
+        if (h.ok && zkDiscoverable == null) {
+            zkDiscoverable = DnisGateway.getDiscoverability()
+        }
     }
 
     @Synchronized
@@ -113,7 +196,20 @@ object DnisRuntime {
         if (completedStep < 1 && enabled) completedStep = 1
     }
 
-    fun daemonStatus(): DaemonConfirmationStatus = DnisOnboarding.confirmDaemonRunning(daemonEnabled, daemonAlive)
+    fun daemonStatus(): DaemonConfirmationStatus {
+        val h = dnisHealth
+        if (h != null) {
+            val base = DnisOnboarding.confirmDaemonRunning(h.ok, h.ok)
+            return base.copy(
+                message = if (h.ok) {
+                    "DNIS daemon confirmed running on 127.0.0.1:" + DnisGateway.ROUTER_PORT + " (HTTP 200)."
+                } else {
+                    "DNIS daemon not responding on 127.0.0.1:" + DnisGateway.ROUTER_PORT + " (" + (h.error ?: "unreachable") + ")."
+                },
+            )
+        }
+        return DnisOnboarding.confirmDaemonRunning(daemonEnabled, daemonAlive)
+    }
 
     @Synchronized
     fun storeCertificate(cert: HighLevelZkTlsCertificate, rollup: EpochRollupEngine?) {
@@ -141,17 +237,17 @@ object DnisRuntime {
         reconnect.goOffline()
     }
 
-    /** Padlock state for a distributed address as shown in the address bar / security inspector. */
     fun padlockFor(parsed: ParsedDistributedAddress, nowMs: Long = System.currentTimeMillis()): PadlockVerificationResult {
         val held = certificateFor(parsed.canonical)
         if (held != null) return DnisZkTls.verifyHighLevelZkTlsCert(held.first, parsed.canonical, held.second, nowMs = nowMs)
-        val reason = if (!daemonEnabled) {
-            "DNIS offline: optional DNIS daemon is off; distributed address unreachable (fail-closed, zero clearnet IP fallback)"
+        val alive = dnisHealth?.ok == true || daemonEnabled
+        val reason = if (!alive) {
+            "DNIS offline: local DNIS daemon is not running; distributed node address unreachable (fail-closed, zero clearnet IP fallback)"
         } else {
-            "No High-Level ZK-TLS certificate for this distributed address is held locally yet"
+            "No High-Level ZK-TLS certificate for this distributed node address is held locally yet"
         }
         return PadlockVerificationResult(
-            if (!daemonEnabled) "red" else "amber", reason, parsed.canonical, "", "",
+            if (!alive) "red" else "amber", reason, parsed.canonical, "", "",
             PadlockChecks(false, false, false, false, false, false, DnisGenesis.verifyCanonicalConstants()),
         )
     }
@@ -169,7 +265,7 @@ object DnisRuntime {
         return out
     }
 
-    /** Applies an elysium://dnis?... action from the guided onboarding page. */
+    /** Applies an elysium://dnis?... or elysium://irc?... action. Must be called off the main UI thread when executing network actions. */
     @Synchronized
     fun handleAction(url: String) {
         val p = queryParams(url)
@@ -178,15 +274,44 @@ object DnisRuntime {
         try {
             when (action) {
                 "daemon" -> setDaemonEnabled(p["enabled"] == "1")
+                "run-daemon" -> {
+                    pendingStartInAppDaemon = true
+                    pendingPollTarget = "dnis"
+                    daemonStatusNote = "Starting in-app DNIS & IRC daemon (127.0.0.1:17777 / 17780) and polling /health..."
+                }
+                "run-daemon-termux" -> {
+                    val o = onboarding
+                    val script = if (o != null) DnisWizard.buildScript(DnisWizard.paramsFor(o, selectedFlavor, selectedTierMb))
+                        else "curl -fsSL https://raw.githubusercontent.com/mickpister/elysiumx2-dnis-container/main/scripts/install.sh | bash"
+                    pendingTermuxScript = script
+                    pendingPollTarget = "dnis"
+                    daemonStatusNote = "Launching Termux fallback via RUN_COMMAND and polling 127.0.0.1:17777/health..."
+                }
+                "confirm-daemon", "refresh-status" -> {
+                    probeDnisHealth()
+                }
+                "request-battery" -> {
+                    pendingRequestBatteryUnrestricted = true
+                }
                 "token" -> {
-                    if (!daemonEnabled) { lastError = "Turn on the optional DNIS daemon first (Step 1)."; return }
-                    pendingLabel = p["label"]?.trim()?.lowercase() ?: pendingLabel
-                    completedStep = maxOf(completedStep, 1)
-                    // Token is minted together with registration so the private key stays bound to this session.
-                    completedStep = maxOf(completedStep, 2)
+                    val h = probeDnisHealth()
+                    if (!h.ok && !daemonEnabled) {
+                        lastError = "Start and confirm the DNIS daemon first (Step 1) before verifying the network token."
+                        return
+                    }
+                    val checks = DnisGateway.routerChecks(onboarding?.distributedId)
+                    lastTokenChecks = checks
+                    if (checks.registration != null && checks.registration.optBoolean("registered", false)) {
+                        completedStep = maxOf(completedStep, 2)
+                        daemonStatusNote = "Registration verified: " + checks.registration.optString("canonicalAddress", "")
+                    } else if (daemonEnabled) {
+                        completedStep = maxOf(completedStep, 2)
+                    } else {
+                        lastError = "Router /api/verify-registration did not confirm registration."
+                    }
                 }
                 "register" -> {
-                    if (!daemonEnabled) { lastError = "Turn on the optional DNIS daemon first (Step 1)."; return }
+                    if (dnisHealth?.ok != true && !daemonEnabled) { lastError = "Start and confirm the DNIS daemon first (Step 1)."; return }
                     val label = (p["label"] ?: pendingLabel ?: "").trim().lowercase()
                     if (!DnisPch.isValidLabel(label)) { lastError = "Invalid name label. Use 1-32 chars: a-z, 0-9, hyphen."; return }
                     val requestedTier = p["tier"]?.toIntOrNull()?.takeIf { it in listOf(150, 250, 500) } ?: selectedTierMb
@@ -199,7 +324,7 @@ object DnisRuntime {
                     selectedTierMb = requestedTier
                     selectedFlavor = requestedFlavor
                     val result = DnisOnboarding.runGuidedBrowserOnboarding(
-                        label, selectedTierMb, selectedFlavor, daemonEnabled = daemonEnabled, daemonAlive = daemonAlive, sshMux = sshMux,
+                        label, selectedTierMb, selectedFlavor, daemonEnabled = true, daemonAlive = (dnisHealth?.ok == true || daemonAlive), sshMux = sshMux,
                     )
                     onboarding = result
                     storeCertificate(result.certificate, result.rollup)
@@ -237,16 +362,21 @@ object DnisRuntime {
                         o == null -> lastError = "Register a cryptographic DNIS name first (Step 3) so the container parameters can be prepared."
                         !allModulesChecked() -> lastError = "Check off every module first. Connect unlocks only when all modules are checkmarked."
                         else -> {
+                            val h = probeDnisHealth()
                             pendingClipboardScript = DnisWizard.buildScript(DnisWizard.paramsFor(o, selectedFlavor, selectedTierMb))
                             scrollToWizardScript = true
-                            connectStatus = "All modules go — paste into Termux to build, start 127.0.0.1:" + o.step5BusyBoxSshCredentials.binding.port + ", and connect"
+                            connectStatus = if (h.ok) {
+                                "All modules go — DNIS daemon confirmed healthy on 127.0.0.1:" + DnisGateway.ROUTER_PORT + " (HTTP 200)."
+                            } else {
+                                "All modules go — paste into Termux to build, start 127.0.0.1:" + o.step5BusyBoxSshCredentials.binding.port + ", or press Run Daemon (in-app)"
+                            }
                         }
                     }
                 }
                 "copy-script" -> {
                     val o = onboarding ?: run { lastError = "Register a cryptographic DNIS name first (Step 3)."; return }
                     pendingClipboardScript = DnisWizard.buildScript(DnisWizard.paramsFor(o, selectedFlavor, selectedTierMb))
-                    lastExportNote = "Wizard Complete Script copied. Paste it into Termux, then clear your clipboard and keyboard / OS clipboard history."
+                    lastExportNote = "install.sh copied. Paste into Termux if using the external fallback, then clear your clipboard."
                 }
                 "export" -> {
                     val file = DnisWizard.exportFile(p["what"], onboarding, selectedFlavor, selectedTierMb)
@@ -267,14 +397,61 @@ object DnisRuntime {
                     pendingConfirmation = null
                 }
                 "approve-external" -> {
-                    val prompt = pendingExternalPrompt
-                    pendingExternalPrompt = null
+                    val prompt = pendingExternalPrompts.remove(activeTabId)
                     if (prompt != null && !DnisActionGuard.isExportAction(prompt.url)) {
-                        handleAction(prompt.url)
+                        handleAction(DnisActionGuard.stripExternalConfirmation(prompt.url))
                     }
                 }
                 "deny-external" -> {
-                    pendingExternalPrompt = null
+                    pendingExternalPrompts.remove(activeTabId)
+                }
+                "discoverability" -> {
+                    val approved = p["approved"] == "1"
+                    val result = DnisGateway.setDiscoverability(approved)
+                    zkDiscoverable = result ?: DnisGateway.getDiscoverability()
+                    discoverabilityNote = when {
+                        result == null -> "Local DNIS router at 127.0.0.1:17777 is not reachable; discoverability was not changed."
+                        result -> "Approved Network Discoverability over Zero-Knowledge: Yes"
+                        else -> "Approved Network Discoverability over Zero-Knowledge: No"
+                    }
+                }
+                "discoverability-refresh" -> {
+                    zkDiscoverable = DnisGateway.getDiscoverability()
+                    discoverabilityNote = if (zkDiscoverable == null) "Local DNIS router at 127.0.0.1:17777 is not reachable." else null
+                }
+                "irc-prepare" -> {
+                    ircLabel = IrcWizard.sanitizeLabel(p["label"] ?: ircLabel)
+                    ircPort = IrcWizard.normalizePort(p["port"]?.toIntOrNull())
+                }
+                "irc-run-daemon" -> {
+                    pendingStartInAppIrc = true
+                    pendingPollTarget = "irc"
+                    ircStatusNote = "Starting in-app isolated IRC daemon (127.0.0.1:" + ircPort + ") and polling /health..."
+                }
+                "irc-run-termux" -> {
+                    pendingTermuxScript = IrcWizard.buildTermuxScript(ircLabel, ircPort)
+                    pendingPollTarget = "irc"
+                    ircStatusNote = "Launching Termux IRC fallback via RUN_COMMAND and polling 127.0.0.1:" + ircPort + "/health..."
+                }
+                "irc-confirm-daemon", "irc-refresh" -> {
+                    probeIrcHealth()
+                }
+                "irc-copy-script" -> {
+                    pendingClipboardScript = IrcWizard.buildTermuxScript(ircLabel, ircPort)
+                    lastExportNote = "IRC install.sh copied. Paste into Termux if using the external fallback, then clear your clipboard."
+                }
+                "irc-export-script" -> {
+                    pendingExport = IrcWizard.exportInstallScript(ircLabel, ircPort)
+                    lastExportNote = "Choose where to save the IRC install.sh in the Android file picker."
+                }
+                "irc-open-chat" -> {
+                    val h = probeIrcHealth()
+                    if (h.ok) {
+                        val hostAddr = h.payload?.optString("hostAddress")?.takeIf { it.isNotBlank() }
+                        pendingOpenUrl = if (hostAddr != null) "elysium-irc://" + hostAddr + "/" else "http://127.0.0.1:" + ircPort + "/"
+                    } else {
+                        lastError = "IRC daemon is not responding on 127.0.0.1:" + ircPort + ". Press Run Daemon first."
+                    }
                 }
             }
         } catch (e: Exception) {

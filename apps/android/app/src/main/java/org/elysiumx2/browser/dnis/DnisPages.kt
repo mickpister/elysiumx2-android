@@ -126,6 +126,9 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
         val status = rt.daemonStatus()
         val o = rt.onboarding
         val sb = StringBuilder()
+        sb.append(vpnWarningCard(rt.vpnActive, rt.proxyActive))
+        sb.append(discoverabilityToggle(actionToken, rt.zkDiscoverable))
+        sb.append("<p><a class='btn off' href='elysium://irc'>Open isolated BusyBox IRC container wizard (elysium://irc)</a></p>")
         sb.append("<p class='muted'>Optional Distributed Address Network ID (DNIS) hosting with the internal High-Level ZK-TLS Green Padlock. Additive to normal web surfing, the PQC overlay, Certbot lock tiers, and the password vault. Works with zero persistent network nodes.</p>")
         rt.lastError?.let { sb.append("<div class='card err'>" + escape(it) + "</div>") }
         rt.lastActionRejected?.let { sb.append("<div class='card err'>DNIS action refused (" + escape(it) + "): state-changing DNIS actions are accepted only from this internal page with its session action token.</div>") }
@@ -159,11 +162,19 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
         sb.append("<p class='muted'>Merkle Genesis Root (Leaf 0)</p><pre>" + g.merkleGenesisRootHex + "</pre>")
         sb.append("<p>" + (if (DnisGenesis.verifyCanonicalConstants()) "<span class='done'>✓ Verified offline</span>" else "<span class='err'>Genesis mismatch</span>") + "</p></div>")
 
-        sb.append("<div class='card'><h2>Step 1 · Optional DNIS Daemon " + stepBadge(1) + "</h2>")
+        val liveOk = rt.dnisHealth?.ok == true
+        sb.append("<div class='card'><h2>Step 1 · DNIS Daemon (In-App + Termux Fallback) " + stepBadge(1) + "</h2>")
         sb.append("<p>" + escape(status.message) + "</p>")
-        sb.append("<p>Daemon: <strong>" + (if (rt.daemonEnabled) "ON" else "OFF (default)") + "</strong> · Live: <strong>" + (if (status.running) "confirmed running" else "not running") + "</strong> · Clearnet IP fallback: <strong>disabled</strong></p>")
-        if (rt.daemonEnabled) sb.append("<a class='btn off' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=daemon&amp;enabled=0'>Turn DNIS daemon off</a>")
-        else sb.append("<a class='btn' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=daemon&amp;enabled=1'>Turn DNIS daemon on</a>")
+        sb.append("<p>Live /health (127.0.0.1:17777): <strong class='" + (if (liveOk) "done" else "err") + "'>" + (if (liveOk) "CONFIRMED RUNNING (HTTP 200)" else "NOT REACHABLE") + "</strong> · Clearnet IP fallback: <strong>disabled</strong></p>")
+        rt.daemonStatusNote?.let { sb.append("<p class='muted'>" + escape(it) + "</p>") }
+        sb.append("<p><a class='btn' href='" + act(actionToken, "action=run-daemon") + "'>Run Daemon</a>")
+        sb.append("<a class='btn off' href='" + act(actionToken, "action=confirm-daemon") + "'>Confirm Daemon</a>")
+        sb.append("<a class='btn off' href='" + act(actionToken, "action=refresh-status") + "'>Refresh status</a>")
+        sb.append("<a class='btn off' href='" + act(actionToken, "action=request-battery") + "'>" + (if (rt.batteryUnrestricted) "✓ Unrestricted battery" else "Allow unrestricted battery") + "</a></p>")
+        sb.append("<p><a class='btn off' href='" + act(actionToken, "action=run-daemon-termux") + "'>Run in Termux (fallback)</a>")
+        sb.append("<a class='btn off' href='" + act(actionToken, "action=export&amp;what=script") + "'>Export install.sh</a>")
+        sb.append("<a class='btn off' href='" + act(actionToken, "action=copy-script") + "'>Copy script</a></p>")
+        sb.append("<p class='muted'>Primary mode runs the DNIS &amp; IRC daemon automatically inside ElysiumX² (Foreground Service + auto-start on boot). Termux fallback (" + (if (rt.termuxInstalled) "Termux detected" else "install Termux &amp; Termux:Boot from F-Droid") + "): enable <code>allow-external-apps=true</code> in <code>~/.termux/termux.properties</code> once, or paste/export <code>install.sh</code> and run: <code>nano install.sh</code>, paste, save, then <code>bash install.sh</code>.</p>")
         sb.append("</div>")
 
         sb.append("<div class='card'><h2>Step 2 · Network-Wide Token (Browser Handshake Certificate) " + stepBadge(2) + "</h2>")
@@ -173,7 +184,8 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
             sb.append("<p class='muted'>Private keys stay inside this browser and never enter the container.</p>")
         } else {
             sb.append("<p class='muted'>The network-wide token is minted inside the browser when you register a name in Step 3.</p>")
-            sb.append("<a class='btn" + (if (rt.daemonEnabled) "" else " off") + "' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=token'>Prepare network-wide token</a>")
+            sb.append("<a class='btn" + (if (liveOk || rt.daemonEnabled) "" else " off") + "' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=token'>Verify registration &amp; ZK liveness token</a>")
+            rt.lastTokenChecks?.registration?.let { reg -> sb.append("<p class='done'>Router registration verified: <code>" + escape(reg.optString("canonicalAddress", "")) + "</code> · token <code>" + escape(reg.optString("registrationTokenFingerprint", "")) + "</code></p>") }
         }
         sb.append("</div>")
 
@@ -233,16 +245,152 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
             sb.append("<p class='muted'>Sockets opened before local validation: " + r.socketsOpenedBeforeValidation + " · clearnet probes: " + r.clearnetProbesAttempted + " · clearnet fallback: " + r.clearnetFallbackUsed + (if (r.backoffMs > 0) " · next backoff " + r.backoffMs + " ms" else "") + "</p>")
             r.localhostSsh?.let { sb.append("<p class='muted'>Rebound BusyBox SSH: " + it.bindHost + ":" + it.port + " · synthetic bridge " + escape(r.syntheticIpv4 ?: "") + "</p>") }
         }
-        if (o != null) {
-            sb.append("<a class='btn off' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=idle'>Simulate idle / offline</a>")
-            sb.append("<a class='btn' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=reconnect&amp;peers=0'>Resume (solo)</a>")
-            sb.append("<a class='btn' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=reconnect&amp;peers=3'>Resume (peers online)</a>")
-        }
+        sb.append("<p><a class='btn off' href='" + act(actionToken, "action=refresh-status") + "'>Refresh live daemon status</a></p>")
         sb.append("</div>")
         sb.append(moduleChecklist(actionToken))
         sb.append(wizardCompleteScript(actionToken))
         sb.append("<p><a class='btn off' href='elysium://dnis?token=" + escape(actionToken) + "&amp;action=reset'>Reset DNIS onboarding</a> · <a href='https://github.com/mickpister/elysiumx2-dnis-container'>DNIS container repository</a></p>")
         return shell("DNIS & BusyBox Container", sb.toString(), darkMode)
+    }
+
+    /** Exact locked-contract VPN / proxy warning shown on both elysium://dnis and elysium://irc. */
+    fun vpnWarningCard(vpnActive: Boolean, proxyActive: Boolean): String {
+        val active = vpnActive || proxyActive
+        val border = if (active) "2px solid #C62828" else "1px solid #C47B00"
+        val title = when {
+            vpnActive && proxyActive -> "⚠ VPN and Proxy Detected"
+            vpnActive -> "⚠ Active VPN Detected"
+            proxyActive -> "⚠ Active Proxy Detected"
+            else -> "VPN / Proxy Notice"
+        }
+        return "<div class='card' id='vpn-proxy-warning' style='border:" + border + "'><h2 style='color:" + (if (active) "#C62828" else "#C47B00") + "'>" + title + "</h2>" +
+            "<p>" + escape(DnisGateway.VPN_WARNING_TEXT) + "</p></div>"
+    }
+
+    /** "Approve Network Discoverability over Zero-Knowledge: Yes / No" toggle wired to GET/POST /api/discoverability. */
+    fun discoverabilityToggle(actionToken: String, current: Boolean?): String {
+        val rt = DnisRuntime
+        val sb = StringBuilder()
+        sb.append("<div class='card' id='zk-discoverability'><h2>" + escape(DnisGateway.DISCOVERABILITY_TOGGLE_LABEL) + "</h2>")
+        sb.append("<p>Current state: <strong>" + (when (current) { true -> "Yes (discoverable)"; false -> "No (local / direct-invite only)"; null -> "unknown (local DNIS router not reachable)" }) + "</strong></p>")
+        sb.append("<p><a class='btn" + (if (current == true) "" else " off") + "' href='" + act(actionToken, "action=discoverability&amp;approved=1") + "'>Yes</a>")
+        sb.append("<a class='btn" + (if (current == false) "" else " off") + "' href='" + act(actionToken, "action=discoverability&amp;approved=0") + "'>No</a>")
+        sb.append("<a class='btn off' href='" + act(actionToken, "action=discoverability-refresh") + "'>Refresh</a></p>")
+        rt.discoverabilityNote?.let { sb.append("<p class='muted'>" + escape(it) + "</p>") }
+        sb.append("<p class='muted'>Choosing Yes lets this node broadcast ZK-verified liveness and its Network ID through gossip; choosing No keeps it local / direct-invite only. ")
+        sb.append("<a href='" + DnisGateway.DISCOVERABILITY_WIKI_URL + "'>Learn more: Zero-Knowledge Discoverability and Gossip</a></p></div>")
+        return sb.toString()
+    }
+
+    private fun routerChecksHtml(checks: DnisGateway.RouterChecks): String {
+        val sb = StringBuilder()
+        sb.append("<div class='card'><h2>Local DNIS router checks (127.0.0.1:17777)</h2>")
+        fun row(name: String, j: org.json.JSONObject?) {
+            sb.append("<p><code>" + name + "</code>: " + (if (j == null) "<span class='muted'>unreachable</span>" else "<code>" + escape(j.toString().take(600)) + "</code>") + "</p>")
+        }
+        row("/api/verify-registration", checks.registration)
+        row("/api/gossip-ping", checks.gossip)
+        row("/api/ip-replacement-table", checks.replacementTable)
+        sb.append("</div>")
+        return sb.toString()
+    }
+
+    private fun dnisHeaderStrip(load: DnisGateway.LiveLoad): String {
+        val sb = StringBuilder()
+        sb.append("<div class='card' id='dnis-gateway-headers'><p><strong>" + escape(load.parsed.navigationUrl) + "</strong> · loaded live via <code>" + escape(load.gatewayUrl) + "</code></p>")
+        val hs = load.response?.dnisHeaders ?: emptyMap()
+        if (hs.isEmpty()) sb.append("<p class='muted'>No X-Elysium-DNIS-* headers returned.</p>")
+        for ((k, v) in hs) sb.append("<p class='muted'><code>" + escape(k) + ": " + escape(v) + "</code></p>")
+        if (load.response?.viewOnly == true) sb.append("<p class='muted'>View-only default network page (read-only: no writes, no forms, no admin).</p>")
+        sb.append("</div>")
+        return sb.toString()
+    }
+
+    private fun injectAfterBody(html: String, strip: String): String {
+        val idx = html.indexOf("<body", ignoreCase = true)
+        if (idx < 0) return strip + html
+        val end = html.indexOf('>', idx)
+        if (end < 0) return strip + html
+        return html.substring(0, end + 1) + strip + html.substring(end + 1)
+    }
+
+    /**
+     * Renders a live distributed-address load from the local DNIS router. When the gateway marks the
+     * response view-only, the Apache-style read-only default page is rendered as served. A failure
+     * fails closed for this Network ID only.
+     */
+    fun renderLiveDistributedAddress(load: DnisGateway.LiveLoad, checks: DnisGateway.RouterChecks?, darkMode: Boolean): String {
+        val resp = load.response
+        if (load.state != DnisGateway.TargetState.FAIL_CLOSED && resp != null) {
+            val ct = resp.header("content-type").orEmpty().lowercase()
+            val strip = dnisHeaderStrip(load)
+            if (ct.contains("text/html") || ct.isBlank()) {
+                return injectAfterBody(resp.text(), strip)
+            }
+            val sb = StringBuilder()
+            sb.append(strip)
+            sb.append("<div class='card'><pre>" + escape(resp.text()) + "</pre></div>")
+            return shell("DNIS Distributed Address", sb.toString(), darkMode)
+        }
+        val sb = StringBuilder()
+        sb.append("<div class='card' id='dnis-fail-closed' style='border:2px solid #C62828'><h2 class='err'>Fail-closed: " + escape(load.parsed.navigationUrl) + "</h2>")
+        sb.append("<p>" + escape(load.reason) + "</p>")
+        resp?.let { sb.append("<p class='muted'>Gateway HTTP status: " + it.status + "</p><pre>" + escape(it.text().take(2000)) + "</pre>") }
+        sb.append("<p class='muted'>Only this Network ID is affected; every other DNIS Network ID, IRC container and normal website keeps working.</p></div>")
+        if (resp != null) sb.append(dnisHeaderStrip(load))
+        checks?.let { sb.append(routerChecksHtml(it)) }
+        sb.append("<p><a class='btn' href='elysium://dnis'>Open DNIS &amp; BusyBox onboarding</a></p>")
+        return shell("DNIS Distributed Address", sb.toString(), darkMode)
+    }
+
+    private fun ircAct(actionToken: String, query: String): String =
+        "elysium://irc?token=" + escape(actionToken) + "&amp;" + query
+
+    /** elysium://irc — isolated volatile BusyBox / in-app IRC container wizard. */
+    fun renderIrcWizard(darkMode: Boolean, irc: DnisGateway.IrcStatus, actionToken: String = DnisActionGuard.token()): String {
+        val rt = DnisRuntime
+        val label = rt.ircLabel
+        val port = rt.ircPort
+        val healthy = (irc.health?.ok == true) || irc.running
+        val sb = StringBuilder()
+        sb.append(vpnWarningCard(rt.vpnActive, rt.proxyActive))
+        rt.lastError?.let { sb.append("<div class='card err'>" + escape(it) + "</div>") }
+        rt.lastExportNote?.let { sb.append("<div class='card done'>" + escape(it) + "</div>") }
+        sb.append("<div class='card' style='border:2px solid #C47B00'><h2 style='color:#C47B00'>⚠ " + escape(IrcWizard.PREPARATION_NOTICE) + "</h2></div>")
+        sb.append("<div class='card'><h2>Isolated BusyBox IRC container</h2>")
+        sb.append("<p>Container root: <code>~/" + IrcWizard.CONTAINER_DIRNAME + "/" + escape(label) + "/</code> with its own <code>busybox-root/</code> BusyBox environment, completely separate from the Linux/web DNIS container <code>~/.elysiumx2-dnis/&lt;label&gt;</code>.</p>")
+        sb.append("<p>Node address: <code>" + escape(IrcWizard.hostAddress(label)) + "</code></p>")
+        sb.append("<p><strong>" + escape(IrcWizard.SOLE_ADMIN_NOTICE) + "</strong></p>")
+        sb.append("<p>" + escape(IrcWizard.VOLATILE_FILES_NOTICE) + "</p></div>")
+        sb.append("<div class='card'><h2>IRC Daemon Control &amp; Status (127.0.0.1:" + port + ")</h2>")
+        if (healthy) {
+            sb.append("<p class='done'>✓ IRC container confirmed running (HTTP 200 on 127.0.0.1:" + port + ").</p>")
+            irc.service?.let { sb.append("<pre>" + escape(it.toString().take(800)) + "</pre>") }
+            irc.router?.let { sb.append("<p class='muted'>DNIS router registration: <code>" + escape(it.toString().take(400)) + "</code></p>") }
+        } else {
+            val errText = irc.health?.error ?: "No IRC container is responding on 127.0.0.1:" + port + " yet."
+            sb.append("<p class='err'>" + escape(errText) + "</p>")
+        }
+        rt.ircStatusNote?.let { sb.append("<p class='muted'>" + escape(it) + "</p>") }
+        sb.append("<p><a class='btn' href='" + ircAct(actionToken, "action=irc-run-daemon") + "'>Run Daemon</a>")
+        sb.append("<a class='btn off' href='" + ircAct(actionToken, "action=irc-confirm-daemon") + "'>Confirm Daemon</a>")
+        sb.append("<a class='btn off' href='" + ircAct(actionToken, "action=irc-refresh") + "'>Refresh status</a>")
+        if (healthy) {
+            sb.append("<a class='btn' href='" + ircAct(actionToken, "action=irc-open-chat") + "'>Open IRC Chat</a>")
+        }
+        sb.append("</p>")
+        sb.append("<p><a class='btn off' href='" + ircAct(actionToken, "action=irc-run-termux") + "'>Run in Termux (fallback)</a>")
+        sb.append("<a class='btn off' href='" + ircAct(actionToken, "action=irc-export-script") + "'>Export install.sh</a>")
+        sb.append("<a class='btn off' href='" + ircAct(actionToken, "action=irc-copy-script") + "'>Copy script</a></p>")
+        sb.append("<ol class='muted'><li>Primary mode runs the isolated IRC daemon automatically inside ElysiumX² (Foreground Service).</li><li>Termux fallback (" + (if (rt.termuxInstalled) "Termux detected" else "install Termux &amp; Termux:Boot from F-Droid") + "): enable <code>allow-external-apps=true</code> in <code>~/.termux/termux.properties</code> once for Run in Termux.</li><li>Or tap Export install.sh / Copy script, then in Termux run: <code>nano install.sh</code>, paste, save, then <code>bash install.sh</code>.</li></ol></div>")
+        sb.append("<div class='card'><h2>Prepare IRC parameters</h2><form action='elysium://irc' method='get'>")
+        sb.append("<input type='hidden' name='token' value='" + escape(actionToken) + "'/><input type='hidden' name='action' value='irc-prepare'/>")
+        sb.append("<input name='label' value='" + escape(label) + "' placeholder='label'/><input name='port' value='" + port + "' inputmode='numeric'/>")
+        sb.append("<button class='btn' type='submit'>Prepare</button></form></div>")
+        sb.append("<div class='card'><h2>IRC install.sh (Android - Termux Fallback)</h2><pre>" + escape(IrcWizard.buildTermuxScript(label, port)) + "</pre>")
+        sb.append("<p class='muted'>Security: after pasting, clear your clipboard and keyboard / OS clipboard history.</p></div>")
+        sb.append("<p><a class='btn off' href='elysium://dnis'>Back to DNIS &amp; BusyBox onboarding</a></p>")
+        return shell("DNIS IRC — Isolated BusyBox Container Wizard", sb.toString(), darkMode)
     }
 
     fun padlockHtml(state: String): String {

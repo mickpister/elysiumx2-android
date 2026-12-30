@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -87,6 +88,11 @@ class MainActivity : AppCompatActivity() {
         developerMode = prefs.getBoolean("developer_mode", false)
         proxyRelaySpec = prefs.getString("proxy_relay", "").orEmpty()
         PrivacyNetwork.configureProxy(proxyRelaySpec)
+        org.elysiumx2.browser.dnis.DnisGateway.mainThreadCheck = {
+            android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        }
+        updateDnisEnvironmentFlags()
+        runCatching { org.elysiumx2.browser.dnis.DnisForegroundService.start(this) }
         webView = findViewById(R.id.webview)
         omnibox = findViewById(R.id.omnibox)
         AnchorCache.initStorage(File(filesDir, "elysium_ipfs_anchors.json"))
@@ -191,6 +197,10 @@ class MainActivity : AppCompatActivity() {
                     )
                     return true
                 }
+                if (isIrcWizardUrl(url)) {
+                    openIrcWizard(url)
+                    return true
+                }
                 if (url.startsWith("elysium:")) {
                     if (url.startsWith("elysium://search")) {
                         val q = UriQuery.param(url, "q")
@@ -240,8 +250,15 @@ class MainActivity : AppCompatActivity() {
                     val html = org.elysiumx2.browser.dnis.DnisPages.renderOnboarding(darkMode)
                     return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(html.toByteArray()))
                 }
+                if (isIrcWizardUrl(url)) {
+                    val html = org.elysiumx2.browser.dnis.DnisPages.renderIrcWizard(darkMode, org.elysiumx2.browser.dnis.DnisGateway.ircContainerStatus())
+                    return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(html.toByteArray()))
+                }
                 org.elysiumx2.browser.dnis.DnisAddress.parse(url)?.let { parsed ->
-                    val html = org.elysiumx2.browser.dnis.DnisPages.renderDistributedAddress(parsed, org.elysiumx2.browser.dnis.DnisRuntime.padlockFor(parsed), darkMode)
+                    val gw = org.elysiumx2.browser.dnis.DnisGateway
+                    val load = gw.loadLive(parsed)
+                    val checks = if (load.state == org.elysiumx2.browser.dnis.DnisGateway.TargetState.FAIL_CLOSED) gw.routerChecks(parsed.canonical) else null
+                    val html = org.elysiumx2.browser.dnis.DnisPages.renderLiveDistributedAddress(load, checks, darkMode)
                     return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(html.toByteArray()))
                 }
                 if (url.startsWith("elysium:")) {
@@ -413,6 +430,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.menuWiki).setOnClickListener { menu.visibility = View.GONE; openInternal("elysium://wiki") }
         findViewById<Button>(R.id.menuSearch).setOnClickListener { menu.visibility = View.GONE; openInternal("elysium://model") }
         findViewById<Button>(R.id.menuDnis).setOnClickListener { menu.visibility = View.GONE; openInternal("elysium://dnis") }
+        findViewById<Button>(R.id.menuIrc).setOnClickListener { menu.visibility = View.GONE; openIrcWizard("elysium://irc") }
         findViewById<Button>(R.id.menuDns).setOnClickListener { menu.visibility = View.GONE; openInternal("elysium://dns") }
         findViewById<Button>(R.id.menuPqc).setOnClickListener { menu.visibility = View.GONE; openInternal("elysium://pqc") }
         findViewById<Button>(R.id.menuShield).setOnClickListener { menu.visibility = View.GONE; openInternal("elysium://shield") }
@@ -434,6 +452,82 @@ class MainActivity : AppCompatActivity() {
         bindPredictiveText()
         applyTheme(darkMode, reloadInternal = false)
         openInternal("elysium://newtab")
+        handleDeepLinkIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    /** Deep links: dnis://, elysium-irc://, gopher://, elysium://irc and external elysium://dnis action URLs. */
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        if (intent == null || intent.action != Intent.ACTION_VIEW) return
+        val url = intent.dataString?.trim().orEmpty()
+        if (url.isEmpty()) return
+        val lower = url.lowercase()
+        when {
+            lower.startsWith("elysium://dnis") && org.elysiumx2.browser.dnis.DnisActionGuard.isActionUrl(url) -> {
+                // External app / website deep link asking for a DNIS action: explicit Allow prompt, confirmed stripped.
+                openInternal(
+                    url,
+                    dnisSource = org.elysiumx2.browser.dnis.DnisActionGuard.Source(
+                        isMainFrame = true,
+                        initiatorUrl = "https://external-deep-link.invalid/",
+                    ),
+                )
+            }
+            lower == "elysium://irc" || lower.startsWith("elysium://irc?") || lower.startsWith("elysium://irc/") -> openIrcWizard(url)
+            lower.startsWith("dnis://") || lower.startsWith("elysium-irc://") -> {
+                if (org.elysiumx2.browser.dnis.DnisAddress.parse(url) != null) openDnisAddress(url)
+            }
+            lower.startsWith("gopher://") -> {
+                if (org.elysiumx2.browser.dnis.DnisAddress.parse(url) != null) openDnisAddress(url) else openGopher(url)
+            }
+            lower.startsWith("elysium://") -> openInternal(url)
+            lower.startsWith("http://") || lower.startsWith("https://") -> navigate(url)
+        }
+    }
+
+    private fun isIrcWizardUrl(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        return lower == "elysium://irc" || lower.startsWith("elysium://irc?") || lower.startsWith("elysium://irc/") || lower.startsWith("elysium://irc#")
+    }
+
+    /** elysium://irc wizard page; parameter preparation requires the internal session action token. */
+    private fun openIrcWizard(url: String) {
+        searchGeneration.incrementAndGet()
+        stopSearchIndicator()
+        val guard = org.elysiumx2.browser.dnis.DnisActionGuard
+        val rt = org.elysiumx2.browser.dnis.DnisRuntime
+        updateDnisEnvironmentFlags()
+        pageUrl = "elysium://irc"
+        omnibox.setText("elysium://irc")
+        refreshLock(pageUrl)
+        findViewById<ImageView>(R.id.favicon).apply { setImageDrawable(null); visibility = View.GONE }
+        val action = UriQuery.param(url, "action")
+        val loading = org.elysiumx2.browser.dnis.DnisPages.renderIrcWizard(darkMode, org.elysiumx2.browser.dnis.DnisGateway.IrcStatus(null, null, rt.ircHealth))
+        webView.loadDataWithBaseURL("https://elysium.local/", loading, "text/html", "utf-8", pageUrl)
+        Thread {
+            if (action.isNotBlank()) {
+                if (UriQuery.param(url, "token") == guard.token()) {
+                    rt.handleAction(url)
+                    rt.lastActionRejected = null
+                } else {
+                    rt.lastActionRejected = "invalid-token"
+                }
+            }
+            val status = org.elysiumx2.browser.dnis.DnisGateway.ircContainerStatus()
+            rt.ircHealth = status.health
+            val html = org.elysiumx2.browser.dnis.DnisPages.renderIrcWizard(darkMode, status)
+            runOnUiThread {
+                handleDnisWizardNativeEffects()
+                if (pageUrl == "elysium://irc") {
+                    webView.loadDataWithBaseURL("https://elysium.local/", html, "text/html", "utf-8", pageUrl)
+                }
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     private fun setResultsPerPage(count: Int) {
@@ -532,13 +626,13 @@ class MainActivity : AppCompatActivity() {
             val selected = resultsPerPage == value
             styleButton(findViewById(id), if (selected) accent else elevated, if (selected) Color.WHITE else text, if (selected) accent else border, 10f)
         }
-        for (id in listOf(R.id.back, R.id.forward, R.id.menuReload, R.id.menuHome, R.id.menuSearchMode, R.id.menuPrivateMode, R.id.menuWiki, R.id.menuTheme, R.id.menuVault, R.id.menuPqc, R.id.menuDnis, R.id.menuDns, R.id.menuShield, R.id.menuCookies, R.id.menuProxy, R.id.menuDevMode, R.id.menuSearch)) {
+        for (id in listOf(R.id.back, R.id.forward, R.id.menuReload, R.id.menuHome, R.id.menuSearchMode, R.id.menuPrivateMode, R.id.menuWiki, R.id.menuTheme, R.id.menuVault, R.id.menuPqc, R.id.menuDnis, R.id.menuIrc, R.id.menuDns, R.id.menuShield, R.id.menuCookies, R.id.menuProxy, R.id.menuDevMode, R.id.menuSearch)) {
             styleButton(findViewById(id), elevated, text, border, 10f)
         }
         if (privateMode) {
             styleButton(findViewById(R.id.menuPrivateMode), privatePurple, Color.WHITE, privatePurple, 10f)
         }
-        for (id in listOf(R.id.menuSearchMode, R.id.menuPrivateMode, R.id.menuWiki, R.id.menuTheme, R.id.menuVault, R.id.menuPqc, R.id.menuDnis, R.id.menuDns, R.id.menuShield, R.id.menuCookies, R.id.menuProxy, R.id.menuDevMode, R.id.menuSearch)) {
+        for (id in listOf(R.id.menuSearchMode, R.id.menuPrivateMode, R.id.menuWiki, R.id.menuTheme, R.id.menuVault, R.id.menuPqc, R.id.menuDnis, R.id.menuIrc, R.id.menuDns, R.id.menuShield, R.id.menuCookies, R.id.menuProxy, R.id.menuDevMode, R.id.menuSearch)) {
             styleMenuRow(findViewById(id))
         }
 
@@ -759,6 +853,11 @@ class MainActivity : AppCompatActivity() {
         recordLocalSearchHistory(trimmed)
         val next = Address.classify(trimmed)
         when {
+            isIrcWizardUrl(next) -> {
+                pendingBareDomainRaw = null
+                pendingBareDomainUrl = null
+                openIrcWizard(next)
+            }
             next.startsWith("elysium:") -> {
                 pendingBareDomainRaw = null
                 pendingBareDomainUrl = null
@@ -796,18 +895,41 @@ class MainActivity : AppCompatActivity() {
         return lower.startsWith("dnis://") || lower.startsWith("elysium-irc://")
     }
 
-    /** Additive DNIS: render a distributed address locally and fail closed (never clearnet DNS/IP). */
+    /**
+     * DNIS: load a distributed address live from the local DNIS router at 127.0.0.1:17777
+     * (/dnis/<id>/ or /dnis-irc/<id>/ for elysium-irc://). Fail-closed per Network ID only;
+     * never falls back to clearnet DNS/IP.
+     */
     private fun openDnisAddress(url: String) {
-        searchGeneration.incrementAndGet()
+        val gen = searchGeneration.incrementAndGet()
         stopSearchIndicator()
         val parsed = org.elysiumx2.browser.dnis.DnisAddress.parse(url) ?: return
         pageUrl = parsed.navigationUrl
         omnibox.setText(parsed.navigationUrl)
         findViewById<ImageView>(R.id.favicon).apply { setImageDrawable(null); visibility = View.GONE }
         refreshLock(pageUrl)
-        val pad = org.elysiumx2.browser.dnis.DnisRuntime.padlockFor(parsed)
-        val html = org.elysiumx2.browser.dnis.DnisPages.renderDistributedAddress(parsed, pad, darkMode)
-        webView.loadDataWithBaseURL("https://elysium.local/", html, "text/html", "utf-8", pageUrl)
+        val loading = InternalPages.renderLoadingSearch(parsed.navigationUrl, "organic", darkMode)
+        webView.loadDataWithBaseURL("https://elysium.local/", loading, "text/html", "utf-8", pageUrl)
+        Thread {
+            val gw = org.elysiumx2.browser.dnis.DnisGateway
+            val load = gw.loadLive(parsed)
+            val checks = if (load.state == org.elysiumx2.browser.dnis.DnisGateway.TargetState.FAIL_CLOSED) gw.routerChecks(parsed.canonical) else null
+            var html = org.elysiumx2.browser.dnis.DnisPages.renderLiveDistributedAddress(load, checks, darkMode)
+            val resp = load.response
+            if (load.state != org.elysiumx2.browser.dnis.DnisGateway.TargetState.FAIL_CLOSED && resp != null && resp.status in 300..399) {
+                val loc = resp.header("location")
+                html = org.elysiumx2.browser.dnis.DnisPages.renderLiveDistributedAddress(
+                    load.copy(reason = "Redirect to " + (loc ?: "")), null, darkMode,
+                )
+            }
+            runOnUiThread {
+                if (searchGeneration.get() == gen) {
+                    pageUrl = parsed.navigationUrl
+                    omnibox.setText(parsed.navigationUrl)
+                    webView.loadDataWithBaseURL("https://elysium.local/", html, "text/html", "utf-8", pageUrl)
+                }
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     private fun openGopher(url: String) {
@@ -874,11 +996,107 @@ class MainActivity : AppCompatActivity() {
                 rt.lastExportNote = "Export failed: " + (e.message ?: "unknown error")
             }
         }
+        if (rt.pendingStartInAppDaemon || rt.pendingStartInAppIrc) {
+            rt.pendingStartInAppDaemon = false
+            rt.pendingStartInAppIrc = false
+            runCatching { org.elysiumx2.browser.dnis.DnisForegroundService.start(this) }
+        }
+        rt.takePendingTermuxScript()?.let { script ->
+            launchTermuxRunCommand(script)
+        }
+        if (rt.pendingRequestBatteryUnrestricted) {
+            rt.pendingRequestBatteryUnrestricted = false
+            requestUnrestrictedBattery()
+        }
+        rt.takePendingOpenUrl()?.let { target ->
+            navigate(target)
+        }
+        rt.takePendingPollTarget()?.let { target ->
+            pollDaemonHealthAsync(target)
+        }
         if (rt.scrollToWizardScript) {
+            rt.scrollToWizardScript = false
             webView.postDelayed({
                 try { webView.evaluateJavascript("(function(){var e=document.getElementById('wizard-complete-script');if(e){e.scrollIntoView();}})()", null) } catch (_: Exception) { }
             }, 400)
         }
+    }
+
+    private fun updateDnisEnvironmentFlags() {
+        val rt = org.elysiumx2.browser.dnis.DnisRuntime
+        try {
+            val cm = getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            val active = cm?.activeNetwork
+            val caps = active?.let { cm.getNetworkCapabilities(it) }
+            rt.vpnActive = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+            rt.proxyActive = cm?.defaultProxy != null || !System.getProperty("http.proxyHost").isNullOrBlank()
+        } catch (_: Exception) { }
+        rt.termuxInstalled = try {
+            packageManager.getPackageInfo("com.termux", 0)
+            true
+        } catch (_: Exception) { false }
+        rt.batteryUnrestricted = try {
+            val pm = getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+            pm?.isIgnoringBatteryOptimizations(packageName) == true
+        } catch (_: Exception) { false }
+    }
+
+    private fun requestUnrestrictedBattery() {
+        try {
+            val intent = android.content.Intent(
+                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                android.net.Uri.parse("package:" + packageName),
+            )
+            startActivity(intent)
+        } catch (_: Exception) {
+            runCatching { startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+        }
+    }
+
+    private fun launchTermuxRunCommand(script: String) {
+        val rt = org.elysiumx2.browser.dnis.DnisRuntime
+        if (!rt.termuxInstalled) {
+            rt.daemonStatusNote = "Termux is not installed. Install Termux and Termux:Boot from F-Droid, or use the built-in Run Daemon (in-app)."
+            return
+        }
+        try {
+            val intent = android.content.Intent("com.termux.RUN_COMMAND").apply {
+                setClassName("com.termux", "com.termux.app.RunCommandService")
+                putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
+                putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-lc", script))
+                putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
+                putExtra("com.termux.RUN_COMMAND_BACKGROUND", false)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        } catch (e: Exception) {
+            rt.daemonStatusNote = "Termux RUN_COMMAND requires allow-external-apps=true in ~/.termux/termux.properties (" + (e.message ?: "blocked") + "). Use Export install.sh or Copy script as fallback."
+        }
+    }
+
+    private fun pollDaemonHealthAsync(target: String) {
+        Thread {
+            val rt = org.elysiumx2.browser.dnis.DnisRuntime
+            for (attempt in 1..10) {
+                val h = if (target == "irc") rt.probeIrcHealth() else rt.probeDnisHealth()
+                if (h.ok) {
+                    if (target != "irc") rt.zkDiscoverable = org.elysiumx2.browser.dnis.DnisGateway.getDiscoverability()
+                    val status = if (target == "irc") org.elysiumx2.browser.dnis.DnisGateway.ircContainerStatus() else null
+                    runOnUiThread {
+                        if (target == "irc" && pageUrl.startsWith("elysium://irc")) {
+                            webView.loadDataWithBaseURL("https://elysium.local/", org.elysiumx2.browser.dnis.DnisPages.renderIrcWizard(darkMode, status!!), "text/html", "utf-8", pageUrl)
+                        } else if (target != "irc" && pageUrl.startsWith("elysium://dnis")) {
+                            webView.loadDataWithBaseURL("https://elysium.local/", org.elysiumx2.browser.dnis.DnisPages.renderOnboarding(darkMode), "text/html", "utf-8", pageUrl)
+                        }
+                    }
+                    return@Thread
+                }
+                try { Thread.sleep(1500) } catch (_: InterruptedException) { return@Thread }
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     private fun openInternal(
@@ -887,8 +1105,26 @@ class MainActivity : AppCompatActivity() {
     ) {
         val gen = searchGeneration.incrementAndGet()
         pageUrl = url
-        if (url.startsWith("elysium://dnis")) org.elysiumx2.browser.dnis.DnisActionGuard.applyIfAuthorized(url, dnisSource)
-        if (url.startsWith("elysium://dnis")) runOnUiThread { handleDnisWizardNativeEffects() }
+        if (url.startsWith("elysium://dnis")) {
+            updateDnisEnvironmentFlags()
+            omnibox.setText("elysium://dnis")
+            refreshLock(url)
+            findViewById<ImageView>(R.id.favicon).apply { setImageDrawable(null); visibility = View.GONE }
+            val immediateHtml = org.elysiumx2.browser.dnis.DnisPages.renderOnboarding(darkMode)
+            webView.loadDataWithBaseURL("https://elysium.local/", immediateHtml, "text/html", "utf-8", url)
+            Thread {
+                org.elysiumx2.browser.dnis.DnisActionGuard.applyIfAuthorized(url, dnisSource)
+                org.elysiumx2.browser.dnis.DnisRuntime.refreshGatewayState()
+                val updatedHtml = org.elysiumx2.browser.dnis.DnisPages.renderOnboarding(darkMode)
+                runOnUiThread {
+                    handleDnisWizardNativeEffects()
+                    if (pageUrl.startsWith("elysium://dnis")) {
+                        webView.loadDataWithBaseURL("https://elysium.local/", updatedHtml, "text/html", "utf-8", url)
+                    }
+                }
+            }.apply { isDaemon = true }.start()
+            return
+        }
         omnibox.setText(if (url.startsWith("elysium://search")) UriQuery.param(url, "q").ifBlank { "" } else if (url == "elysium://newtab") "" else url)
         refreshLock(url)
         findViewById<ImageView>(R.id.favicon).apply { setImageDrawable(null); visibility = View.GONE }

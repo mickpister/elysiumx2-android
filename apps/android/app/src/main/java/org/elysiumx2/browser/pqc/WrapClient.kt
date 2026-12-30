@@ -155,6 +155,9 @@ object WrapRuntime {
     fun ensure(client: OkHttpClient, origin: String, host: String, pkTls: ByteArray, keyring: AndroidKeyring, port: Int = 443, remoteAddress: String = "", tlsVersion: String = ""): WrapSession? {
         sessions[host]?.let { return it }
         if (modes[host] == "UNIDIRECTIONAL") return null
+        // Per-host discovery flag: once THIS host advertised a valid wrapper, any later handshake
+        // failure fails closed for THIS host only (never a silent downgrade to UNIDIRECTIONAL).
+        var discovered = false
         return try {
             val discoveryUrl = origin.trimEnd('/') + WRAP_WELL_KNOWN
             client.newCall(Request.Builder().url(discoveryUrl).get().build()).execute().use { response ->
@@ -175,6 +178,7 @@ object WrapRuntime {
                     modes[host] = "FAIL_CLOSED"
                     return null
                 }
+                discovered = true
                 val baseReport = if (advertisesV2(doc)) {
                     val v2 = verifyV2(client, origin, host, pkTls, doc)
                     if (v2.childDelegation != "verified" || v2.zkPok != "verified" || v2.dnsAnchor == "mismatch") {
@@ -226,11 +230,14 @@ object WrapRuntime {
                     } else {
                         val txt = resp.body?.string().orEmpty()
                         respJson = runCatching { JSONObject(txt) }.getOrNull()
-                        true
+                        // A 200 handshake reply that is not a JSON object is malformed: fail closed below.
+                        respJson != null
                     }
                 }
                 if (!ok) {
-                    modes[host] = "UNIDIRECTIONAL"
+                    // Non-200 or malformed handshake reply from an already-discovered wrapper: fail closed for this host only.
+                    modes[host] = "FAIL_CLOSED"
+                    reports[host] = (reports[host] ?: baseReport).copy(reason = "discovered wrapper handshake failed (non-200 or malformed reply)")
                     encapsulated.second.fill(0)
                     x25519Priv.fill(0)
                     return null
@@ -330,7 +337,9 @@ object WrapRuntime {
             }
         } catch (_: Exception) {
             if (modes[host] != "FAIL_CLOSED" && modes[host] != "IPFS_EXPIRED" && modes[host] != "TWO_PARTY_PQC") {
-                modes[host] = "UNIDIRECTIONAL"
+                // An exception after this host's wrapper was discovered fails closed for this host only;
+                // other hosts/IPs/tabs keep their own independent mode.
+                modes[host] = if (discovered) "FAIL_CLOSED" else "UNIDIRECTIONAL"
             }
             null
         }

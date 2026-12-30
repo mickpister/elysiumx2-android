@@ -1,6 +1,7 @@
 package org.elysiumx2.browser
 
 import org.elysiumx2.browser.dnis.DnisActionGuard
+import org.elysiumx2.browser.dnis.DnisGateway
 import org.elysiumx2.browser.dnis.DnisPages
 import org.elysiumx2.browser.dnis.DnisRuntime
 import org.elysiumx2.browser.dnis.DnisWizard
@@ -15,8 +16,12 @@ import org.junit.Test
 class DnisWizardOverhaulTest {
     private val internalPage = DnisActionGuard.Source(isMainFrame = true, initiatorUrl = "elysium://dnis")
 
+    @org.junit.After
+    fun tearDown() { DnisGateway.transport = null }
+
     @Before
     fun setUp() {
+        DnisGateway.transport = { _, _, _ -> null }
         DnisRuntime.reset()
         DnisRuntime.lastActionRejected = null
         DnisActionGuard.rotate()
