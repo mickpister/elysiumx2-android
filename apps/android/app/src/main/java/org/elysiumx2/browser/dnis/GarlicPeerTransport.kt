@@ -73,6 +73,7 @@ object GarlicPeerTransport {
         val body: ByteArray,
         val verified: Boolean,
         val relayedHops: Int = 0,
+        val signedClove: JSONObject? = null,
     )
 
     val knownPeersByAddress = ConcurrentHashMap<String, VerifiedPeerEntry>()
@@ -273,7 +274,7 @@ object GarlicPeerTransport {
                 prefix,
                 rand32,
                 DnisCrypto.utf8(epoch.toString()),
-                DnisCrypto.utf8(canonicalAddress.lowercase()),
+                DnisCrypto.utf8(DnisAddress.normalizeCanonicalKey(canonicalAddress)),
             )
         )
         val k = bytesToBigIntLE(nonceMat).mod(ED_L)
@@ -307,7 +308,7 @@ object GarlicPeerTransport {
                 DnisCrypto.utf8(epoch.toString()),
                 hexDecode(DnisGenesis.GENESIS_ANCHOR_HEX),
                 hexDecode(commitmentHex),
-                DnisCrypto.utf8(canonicalAddress.lowercase()),
+                DnisCrypto.utf8(DnisAddress.normalizeCanonicalKey(canonicalAddress)),
             )
         )
         return bytesToBigIntLE(h).mod(ED_L)
@@ -597,6 +598,74 @@ object GarlicPeerTransport {
         return JSONObject().put("nodeInfo", info).put("signature", sig)
     }
 
+    fun ceremonyDelegationTranscript(
+        canonicalAddress: String,
+        daemonClassicalPublicKeyPem: String,
+        daemonPqcPublicKeyHex: String,
+        preserveCase: Boolean = true,
+    ): ByteArray {
+        val addrKey = if (preserveCase) DnisAddress.normalizeCanonicalKey(canonicalAddress) else DnisAddress.normalizeCanonicalKey(canonicalAddress)
+        return DnisCrypto.domainHash(
+            "ElysiumX2/DNIS/CeremonyDelegation/v1",
+            addrKey,
+            daemonClassicalPublicKeyPem,
+            daemonPqcPublicKeyHex.lowercase(),
+        )
+    }
+
+    /**
+     * Verify that the advertised DNIS address is bound to the lease's signing keys:
+     * either directly derived from the lease signing keys, or authorized by a ceremony binding
+     * (ceremony-keypair or ceremony-delegation) with valid ceremony evidence and hybrid signature.
+     */
+    fun verifyLeaseIdentityBinding(info: JSONObject): Boolean {
+        val distId = info.optString("distributedId", "")
+        val parsed = DnisAddress.parse(distId) ?: return false
+        val label = info.optString("label", "")
+        val nodeId = info.optString("nodeId", "")
+        if (label.isNotEmpty() && !label.equals(parsed.label, ignoreCase = true)) return false
+        if (nodeId.isNotEmpty() && nodeId != parsed.nodeIdB58) return false
+        val edPub = info.optString("classicalPublicKeyPem", "")
+        val pqcPub = info.optString("pqcPublicKeyHex", "")
+        if (verifySiteIdentityBinding(parsed.canonical, edPub, pqcPub)) return true
+
+        val source = info.optString("identitySource", "")
+        if (source != "ceremony-keypair" && source != "ceremony-delegation") return false
+        val b = info.optJSONObject("identityBinding") ?: return false
+        if (b.optString("kind", "") != "ceremony-delegation") return false
+        if (!DnisAddress.sameCanonical(b.optString("canonicalAddress", ""), parsed.canonical)) return false
+        val cerEdPub = b.optString("ceremonyClassicalPublicKeyPem", "")
+        val cerPqcPub = b.optString("ceremonyPqcPublicKeyHex", "")
+        if (cerEdPub.isBlank() || cerPqcPub.isBlank()) return false
+
+        // Verify ceremony evidence binds the ceremony keys to parsed.canonical
+        val ev = b.optJSONObject("ceremonyEvidence") ?: return false
+        val evAddr = ev.optString("distributedId", "")
+        if (!DnisAddress.sameCanonical(evAddr, parsed.canonical)) return false
+        val evEdPub = ev.optString("containerPublicKeyPem", "")
+        val evPqcPub = ev.optString("containerPqcPublicKeyHex", "")
+        if (evEdPub != cerEdPub || !evPqcPub.equals(cerPqcPub, ignoreCase = true)) return false
+
+        if (source == "ceremony-keypair") {
+            if (cerEdPub != edPub || !cerPqcPub.equals(pqcPub, ignoreCase = true)) return false
+        } else {
+            // A delegation from the daemon key to itself is not a ceremony authorization
+            if (cerEdPub == edPub && cerPqcPub.equals(pqcPub, ignoreCase = true)) return false
+        }
+        val bSig = b.optJSONObject("signature") ?: return false
+        return InAppDnisDaemon.verifyExternalHybridMlDsa65(
+            ceremonyDelegationTranscript(parsed.canonical, edPub, pqcPub, preserveCase = true),
+            bSig,
+            cerEdPub,
+            cerPqcPub,
+        ) || InAppDnisDaemon.verifyExternalHybridMlDsa65(
+            ceremonyDelegationTranscript(parsed.canonical, edPub, pqcPub, preserveCase = false),
+            bSig,
+            cerEdPub,
+            cerPqcPub,
+        )
+    }
+
     fun verifySignedPeerLeaseRecord(record: JSONObject?, nowMs: Long = System.currentTimeMillis()): Boolean {
         return try {
             val info = record?.optJSONObject("nodeInfo") ?: return false
@@ -605,7 +674,7 @@ object GarlicPeerTransport {
             val distId = info.optString("distributedId", "")
             val edPub = info.optString("classicalPublicKeyPem", "")
             val pqcPub = info.optString("pqcPublicKeyHex", "")
-            if (!verifySiteIdentityBinding(distId, edPub, pqcPub)) return false
+            if (!verifyLeaseIdentityBinding(info)) return false
             val hop = info.optJSONObject("garlicHop") ?: return false
             val mlKemPub = hop.optString("mlKem768PublicKeyHex", "").lowercase()
             if (mlKemPub.length != ML_KEM_768_SPKI_BYTES * 2 || !mlKemPub.startsWith(ML_KEM_768_SPKI_PREFIX_HEX)) return false
@@ -639,11 +708,21 @@ object GarlicPeerTransport {
         )
     }
 
-    fun verifySignedGarlicResponseClove(clove: JSONObject, expectedDistributedId: String, peer: VerifiedPeerEntry): Boolean {
+    fun verifySignedGarlicResponseClove(
+        clove: JSONObject,
+        expectedDistributedId: String,
+        peer: VerifiedPeerEntry,
+        expectedRequestId: String? = null,
+        expectedMethod: String? = null,
+        expectedPath: String? = null,
+    ): Boolean {
         return try {
             val sig = clove.optJSONObject("signature") ?: return false
             val distId = clove.optString("distributedId", "")
-            if (!distId.equals(expectedDistributedId, ignoreCase = true)) return false
+            if (!DnisAddress.sameCanonical(distId, expectedDistributedId)) return false
+            if (expectedRequestId != null && clove.optString("requestId", "") != expectedRequestId) return false
+            if (expectedMethod != null && !clove.optString("method", "").equals(expectedMethod, ignoreCase = true)) return false
+            if (expectedPath != null && clove.optString("path", "") != expectedPath) return false
             if (clove.optString("classicalPublicKeyPem") != peer.classicalPubPem) return false
             if (!clove.optString("pqcPublicKeyHex").equals(peer.pqcPubHex, ignoreCase = true)) return false
             val transcript = canonicalResponseTranscript(clove)
@@ -659,7 +738,7 @@ object GarlicPeerTransport {
             if (!verifySignedPeerLeaseRecord(rec)) return
             val info = rec.getJSONObject("nodeInfo")
             val distId = info.getString("distributedId")
-            if (distId.equals(ownCanonicalAddress, ignoreCase = true)) return
+            if (DnisAddress.sameCanonical(distId, ownCanonicalAddress)) return
             val ep = info.optString("advertisedEndpoint", "").ifBlank { endpointHint.orEmpty() }.trimEnd('/')
             if (!ep.startsWith("http://") && !ep.startsWith("https://")) return
             val hop = info.getJSONObject("garlicHop")
@@ -674,9 +753,9 @@ object GarlicPeerTransport {
                 classicalPubPem = info.getString("classicalPublicKeyPem"),
                 pqcPubHex = info.getString("pqcPublicKeyHex"),
             )
-            knownPeersByAddress[distId.lowercase()] = entry
+            knownPeersByAddress[DnisAddress.normalizeCanonicalKey(distId)] = entry
             val ircId = info.optString("ircNetworkId", "")
-            if (ircId.isNotBlank()) knownPeersByAddress[ircId.lowercase()] = entry
+            if (ircId.isNotBlank()) knownPeersByAddress[DnisAddress.normalizeCanonicalKey(ircId)] = entry
             onVerified(distId, ep)
         }
         tryAdd(directory.optString("advertisedEndpoint", ""), directory.optJSONObject("self"))
@@ -735,14 +814,16 @@ object GarlicPeerTransport {
         body: ByteArray,
         service: String = "site",
         relayDepth: Int = 0,
+        forcedRequestId: String? = null,
     ): GarlicHttpResult {
         if (relayDepth >= MAX_RELAY_HOPS) {
             return GarlicHttpResult(502, mapOf("content-type" to "application/json"), JSONObject().put("ok", false).put("error", "Garlic relay hop limit exceeded").toString().toByteArray(), false)
         }
-        val peer = knownPeersByAddress[targetAddress.lowercase()]
-            ?: return GarlicHttpResult(404, mapOf("content-type" to "application/json"), JSONObject().put("ok", false).put("error", "Node address " + targetAddress + " not reachable (fail-closed for this target only)").toString().toByteArray(), false)
+        val normTarget = DnisAddress.normalizeCanonicalKey(targetAddress)
+        val peer = knownPeersByAddress[normTarget]
+            ?: return GarlicHttpResult(404, mapOf("content-type" to "application/json"), JSONObject().put("ok", false).put("error", "Node address " + normTarget + " not reachable (fail-closed for this target only)").toString().toByteArray(), false)
 
-        val requestId = DnisCrypto.hex(ByteArray(16).also { DnisCrypto.random.nextBytes(it) })
+        val requestId = forcedRequestId ?: DnisCrypto.hex(ByteArray(16).also { DnisCrypto.random.nextBytes(it) })
         val replyHop = createGarlicHop("reply-" + requestId)
         val hdrObj = JSONObject()
         for ((k, v) in headers) hdrObj.put(k, v)
@@ -784,8 +865,8 @@ object GarlicPeerTransport {
             }
             val encResp = JSONObject(String(respBytes, Charsets.UTF_8))
             val respClove = decryptGarlicEnvelope(encResp, replyHop.x25519PrivRaw, replyHop.mlKemPriv, "dnis-http-response:" + requestId)
-            if (!verifySignedGarlicResponseClove(respClove, targetAddress, peer)) {
-                return GarlicHttpResult(502, mapOf("content-type" to "application/json"), JSONObject().put("ok", false).put("error", "Garlic response ML-DSA-65 signature verification failed (fail-closed)").toString().toByteArray(), false)
+            if (!verifySignedGarlicResponseClove(respClove, normTarget, peer, expectedRequestId = requestId, expectedMethod = method, expectedPath = pathWithQuery)) {
+                return GarlicHttpResult(502, mapOf("content-type" to "application/json"), JSONObject().put("ok", false).put("error", "Garlic response ML-DSA-65 signature or request binding verification failed (fail-closed)").toString().toByteArray(), false)
             }
             val outHeaders = LinkedHashMap<String, String>()
             val rh = respClove.optJSONObject("headers")
@@ -793,7 +874,7 @@ object GarlicPeerTransport {
                 for (k in rh.keys()) outHeaders[k] = rh.optString(k, "")
             }
             val outBody = Base64.getDecoder().decode(respClove.optString("bodyBase64", ""))
-            GarlicHttpResult(respClove.getInt("statusCode"), outHeaders, outBody, verified = true, relayedHops = relayDepth + 1)
+            GarlicHttpResult(respClove.getInt("statusCode"), outHeaders, outBody, verified = true, relayedHops = relayDepth + 1, signedClove = respClove)
         } catch (e: Exception) {
             GarlicHttpResult(502, mapOf("content-type" to "application/json"), JSONObject().put("ok", false).put("error", "Garlic transport failed for " + targetAddress + ": " + e.message).toString().toByteArray(), false)
         }

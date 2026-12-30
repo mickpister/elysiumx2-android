@@ -59,10 +59,13 @@ class Wave2DnisGatewayTest {
         assertEquals(DnisGateway.TargetState.VIEW_ONLY, load.state)
         assertTrue(load.response!!.viewOnly)
         assertEquals(3, load.response!!.dnisHeaders.size)
-        val html = DnisPages.renderLiveDistributedAddress(load, null, true)
-        assertTrue(html.contains("It works!"))
-        assertTrue(html.contains("X-Elysium-DNIS-Verified: true"))
-        assertTrue(html.contains("View-only default network page"))
+        val endUserHtml = DnisPages.renderLiveDistributedAddress(load, null, true, developerMode = false)
+        assertTrue(endUserHtml.contains("It works!"))
+        assertFalse(endUserHtml.contains("X-Elysium-DNIS-Verified: true"))
+        val devHtml = DnisPages.renderLiveDistributedAddress(load, null, true, developerMode = true)
+        assertTrue(devHtml.contains("It works!"))
+        assertTrue(devHtml.contains("X-Elysium-DNIS-Verified: true"))
+        assertTrue(devHtml.contains("View-only default network page"))
     }
 
     @Test
@@ -87,8 +90,8 @@ class Wave2DnisGatewayTest {
         assertEquals(DnisGateway.TargetState.LIVE, DnisGateway.loadLive(goodParsed).state)
         val checks = DnisGateway.routerChecks(bad)
         val html = DnisPages.renderLiveDistributedAddress(badLoad, checks, false)
-        assertTrue(html.contains("Fail-closed"))
-        assertTrue(html.contains("Only this Network ID is affected"))
+        assertTrue(html.contains("Blocked for this node only"))
+        assertTrue(html.contains("Only this node address is affected"))
         assertTrue(calls.any { it.url == "http://127.0.0.1:17777/api/verify-registration" })
         assertTrue(calls.any { it.url.startsWith("http://127.0.0.1:17777/api/gossip-ping?address=") })
         assertTrue(calls.any { it.url == "http://127.0.0.1:17777/api/ip-replacement-table" })

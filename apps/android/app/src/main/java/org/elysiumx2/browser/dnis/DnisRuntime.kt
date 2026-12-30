@@ -60,6 +60,16 @@ object DnisRuntime {
     @Volatile var ircLabel: String = IrcWizard.DEFAULT_LABEL
     @Volatile var ircPort: Int = DnisGateway.IRC_PORT
 
+    // CONTRACT-v2 container role, mode & visibility wizard state
+    @Volatile var selectedContainerRole: String = "linux-kernel" // "linux-kernel" | "irc-forum"
+    @Volatile var selectedContainerMode: String = "web-server"   // "web-server" | "private-desktop" | "irc-forum"
+    @Volatile var selectedVisibility: String = "public"          // "public" | "private"
+    @Volatile var roleActionNote: String? = null
+    @Volatile var pendingReformatConfirm: Boolean = false
+    @Volatile var persistentRootDir: java.io.File? = null
+    @Volatile var pendingDeleteContainerLabel: String? = null
+    private val lastVerifyNode = java.util.concurrent.ConcurrentHashMap<String, org.json.JSONObject>()
+
     data class PendingConfirmation(
         val action: String,
         val label: String? = null,
@@ -213,11 +223,29 @@ object DnisRuntime {
 
     @Synchronized
     fun storeCertificate(cert: HighLevelZkTlsCertificate, rollup: EpochRollupEngine?) {
-        certificates[cert.distributedId] = cert to rollup
+        certificates[DnisAddress.normalizeCanonicalKey(cert.distributedId)] = cert to rollup
     }
 
     @Synchronized
-    fun certificateFor(distributedId: String): Pair<HighLevelZkTlsCertificate, EpochRollupEngine?>? = certificates[distributedId]
+    fun rememberSite(distributedId: String, cert: HighLevelZkTlsCertificate, rollup: EpochRollupEngine?) {
+        certificates[DnisAddress.normalizeCanonicalKey(distributedId)] = cert to rollup
+    }
+
+    @Synchronized
+    fun rememberRemoteCert(distributedId: String, cert: HighLevelZkTlsCertificate) {
+        certificates[DnisAddress.normalizeCanonicalKey(distributedId)] = cert to InAppDnisDaemon.localRollup
+    }
+
+    fun recordVerifyNode(canonical: String, payload: org.json.JSONObject) {
+        lastVerifyNode[DnisAddress.normalizeCanonicalKey(canonical)] = payload
+    }
+
+    fun verifyNodeFor(canonical: String): org.json.JSONObject? =
+        lastVerifyNode[DnisAddress.normalizeCanonicalKey(canonical)]
+
+    @Synchronized
+    fun certificateFor(distributedId: String): Pair<HighLevelZkTlsCertificate, EpochRollupEngine?>? =
+        certificates[DnisAddress.normalizeCanonicalKey(distributedId)]
 
     private fun localState(o: GuidedOnboardingResult) = EncryptedLocalDaemonState(
         o.distributedId, o.distributedId.substringBefore("."), o.icFingerprintHex, o.step2NetworkToken.certificate,
@@ -239,6 +267,37 @@ object DnisRuntime {
 
     fun padlockFor(parsed: ParsedDistributedAddress, nowMs: Long = System.currentTimeMillis()): PadlockVerificationResult {
         val held = certificateFor(parsed.canonical)
+        val vn = verifyNodeFor(parsed.canonical)
+        if (vn != null && vn.optBoolean("ok", false)) {
+            val allPassed = vn.optBoolean("verified", false)
+            val padState = if (allPassed) "green" else vn.optString("padlock", "amber")
+            val steps = vn.optJSONObject("steps")
+            val certRes = held?.let { DnisZkTls.verifyHighLevelZkTlsCert(it.first, parsed.canonical, it.second, nowMs = nowMs) }
+            val reason = when (padState) {
+                "green" -> "Verified: all 10 cryptographic checks passed for " + parsed.displayAddress
+                "red" -> "Blocked for this node only: " + (steps?.optJSONObject("padlock")?.optString("summary")?.ifBlank { null }
+                    ?: steps?.optJSONObject("role")?.optString("summary")?.ifBlank { null }
+                    ?: "cryptographic verification failed")
+                else -> "Not verified yet for " + parsed.displayAddress + " (missing proof or peer offline)"
+            }
+            val checks = certRes?.checks ?: PadlockChecks(
+                ecdsaP384Valid = steps?.optJSONObject("padlock")?.optBoolean("passed", false) == true,
+                hybridBindingValid = steps?.optJSONObject("mlDsa")?.optBoolean("passed", false) == true,
+                dualMatchValid = steps?.optJSONObject("networkId")?.optBoolean("passed", false) == true,
+                icPinValid = steps?.optJSONObject("identityBinding")?.optBoolean("passed", false) == true,
+                timeWindowValid = steps?.optJSONObject("lease")?.optBoolean("passed", false) == true,
+                zkRollupSettled = steps?.optJSONObject("zkLiveness")?.optBoolean("passed", false) == true,
+                genesisRootValid = steps?.optJSONObject("networkId")?.optBoolean("passed", false) == true,
+            )
+            return PadlockVerificationResult(
+                lockState = padState,
+                reason = reason,
+                distributedId = parsed.canonical,
+                icFingerprint = held?.first?.icFingerprintHex ?: "",
+                certFingerprint = held?.first?.certFingerprintHex ?: "",
+                checks = checks,
+            )
+        }
         if (held != null) return DnisZkTls.verifyHighLevelZkTlsCert(held.first, parsed.canonical, held.second, nowMs = nowMs)
         val alive = dnisHealth?.ok == true || daemonEnabled
         val reason = if (!alive) {
@@ -443,6 +502,102 @@ object DnisRuntime {
                 "irc-export-script" -> {
                     pendingExport = IrcWizard.exportInstallScript(ircLabel, ircPort)
                     lastExportNote = "Choose where to save the IRC install.sh in the Android file picker."
+                }
+                "set-container-role" -> {
+                    val r = p["role"]?.trim().orEmpty()
+                    if (r == "irc-forum") {
+                        selectedContainerRole = "irc-forum"
+                        selectedContainerMode = "irc-forum"
+                        roleActionNote = "Container format set to IRC chat forum (" + selectedVisibility + ")."
+                    } else if (r == "linux-kernel") {
+                        selectedContainerRole = "linux-kernel"
+                        if (selectedContainerMode == "irc-forum") selectedContainerMode = "web-server"
+                        roleActionNote = "Container format set to Linux kernel (" + selectedContainerMode + ", " + selectedVisibility + ")."
+                    }
+                }
+                "set-container-mode" -> {
+                    val m = p["mode"]?.trim().orEmpty()
+                    if (m == "web-server") {
+                        selectedContainerRole = "linux-kernel"
+                        selectedContainerMode = "web-server"
+                        roleActionNote = "Selected Web server (" + selectedVisibility + ")."
+                    } else if (m == "private-desktop") {
+                        selectedContainerRole = "linux-kernel"
+                        selectedContainerMode = "private-desktop"
+                        selectedVisibility = "private"
+                        roleActionNote = "Selected Private container (desktop environment, owner-only, VNC-style)."
+                    }
+                }
+                "set-visibility" -> {
+                    val v = p["visibility"]?.trim().orEmpty()
+                    if (v == "private") {
+                        selectedVisibility = "private"
+                        roleActionNote = "Container visibility set to Private (owner-only)."
+                    } else if (v == "public") {
+                        if (selectedContainerMode == "private-desktop") {
+                            lastError = "Private container (desktop) must stay Private (owner-only)."
+                        } else {
+                            selectedVisibility = "public"
+                            roleActionNote = "Container visibility set to Public."
+                        }
+                    }
+                }
+                "reformat-role" -> {
+                    val confirm = p["confirm"] == "1"
+                    if (!confirm) {
+                        pendingReformatConfirm = true
+                        roleActionNote = "Please export your keys first, then confirm reformatting below."
+                    } else {
+                        pendingReformatConfirm = false
+                        val (ok, msg) = InAppDnisDaemon.reformatContainerRole(
+                            selectedContainerRole,
+                            selectedContainerMode,
+                            if (selectedContainerMode == "private-desktop") "private" else selectedVisibility,
+                            true,
+                        )
+                        if (ok) roleActionNote = msg else lastError = msg
+                    }
+                }
+                "cancel-reformat" -> {
+                    pendingReformatConfirm = false
+                    roleActionNote = "Reformat cancelled."
+                }
+                "delete-container-prompt" -> {
+                    val lbl = p["label"]?.trim().orEmpty()
+                    if (lbl.isNotEmpty()) pendingDeleteContainerLabel = lbl
+                }
+                "cancel-delete-container" -> {
+                    pendingDeleteContainerLabel = null
+                    roleActionNote = "Container deletion cancelled."
+                }
+                "delete-container-confirm" -> {
+                    val lbl = p["label"]?.trim().orEmpty()
+                    val confirm = p["confirm"] == "1"
+                    val root = persistentRootDir
+                    if (root == null || lbl.isEmpty()) {
+                        lastError = "Persistent container storage not initialized."
+                    } else if (!confirm) {
+                        pendingDeleteContainerLabel = lbl
+                    } else {
+                        pendingDeleteContainerLabel = null
+                        val (ok, msg) = ContainerPersistence.deleteContainer(
+                            rootDir = root,
+                            label = lbl,
+                            confirmDelete = true,
+                            issuerClassicalPublicKeyPem = InAppDnisDaemon.edPubPem,
+                            issuerPqcPublicKeyHex = InAppDnisDaemon.mlDsaPubHex,
+                            signHybrid = { ts -> InAppDnisDaemon.signHybridMlDsa65(ts) },
+                        )
+                        if (ok) roleActionNote = msg else lastError = msg
+                    }
+                }
+                "open-own-node" -> {
+                    val own = InAppDnisDaemon.canonicalAddress.ifBlank { onboarding?.distributedId.orEmpty() }
+                    if (own.isNotBlank()) {
+                        pendingOpenUrl = "elysium://" + own + ".elysium"
+                    } else {
+                        lastError = "Start the DNIS daemon first to open your container."
+                    }
                 }
                 "irc-open-chat" -> {
                     val h = probeIrcHealth()

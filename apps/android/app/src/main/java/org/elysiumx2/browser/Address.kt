@@ -55,8 +55,24 @@ object Address {
         if (input.isEmpty()) return "elysium://newtab"
         if (isBlockedScheme(input)) return "elysium://newtab"
 
-        // Additive DNIS: pure distributed network IDs <label>.<14-char-Base58-ID> (bare, https://, gopher://, elysium-irc://, dnis://)
-        org.elysiumx2.browser.dnis.DnisAddress.parse(input)?.let { return it.navigationUrl }
+        // Additive DNIS v2: canonical parser for elysium://, elysium:, dnis://, elysium-irc://, https://, gopher://, bare (+ optional .elysium)
+        when (val cls = org.elysiumx2.browser.dnis.DnisAddress.classifyInput(input)) {
+            is org.elysiumx2.browser.dnis.AddressClassification.Node -> return cls.parsed.navigationUrl
+            is org.elysiumx2.browser.dnis.AddressClassification.InternalPage -> return cls.normalizedUrl
+            is org.elysiumx2.browser.dnis.AddressClassification.BlockedInvalidNode -> {
+                val low = input.lowercase()
+                return when {
+                    low.startsWith("elysium://") -> "elysium://" + input.substring(10)
+                    low.startsWith("elysium:") -> "elysium:" + input.substring(8)
+                    low.startsWith("dnis://") -> "dnis://" + input.substring(7)
+                    low.startsWith("dnis:") -> "dnis:" + input.substring(5)
+                    low.startsWith("elysium-irc://") -> "elysium-irc://" + input.substring(14)
+                    low.startsWith("elysium-irc:") -> "elysium-irc:" + input.substring(12)
+                    else -> input
+                }
+            }
+            is org.elysiumx2.browser.dnis.AddressClassification.NonDnis -> Unit
+        }
 
         val lower = input.lowercase()
         if (lower.startsWith("elysium:")) return "elysium:" + input.substring(8)

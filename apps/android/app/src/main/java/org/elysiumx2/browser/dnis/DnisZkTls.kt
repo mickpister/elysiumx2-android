@@ -210,6 +210,10 @@ data class HighLevelZkTlsCertificate(
     val ecdsaP384SignatureBase64: String,
     val hybridBindingSignature: HybridSignatureEnvelope,
     val certFingerprintHex: String,
+    val roleRecordDigestHex: String? = null,
+    val containerRole: String? = null,
+    val containerMode: String? = null,
+    val visibility: String? = null,
 )
 
 data class PadlockChecks(
@@ -234,12 +238,125 @@ data class PadlockVerificationResult(
 object DnisZkTls {
     private const val DAY_MS = 86_400_000L
 
-    fun buildCertTbsDigest(c: HighLevelZkTlsCertificate): ByteArray = DnisCrypto.domainHash(
-        "ElysiumX2/HighLevelZkTLS/TBS/v1",
-        c.certSerialHex, c.distributedId, c.icFingerprintHex, c.swarmName, c.pchGlobalHex, c.pchNameHex, c.dualBindHex,
-        c.notBefore.toString(), c.notAfter.toString(), c.ecdsaP384PublicKeyPem, c.hybridPublicKeyPem, c.hybridPqcPublicKeyHex,
-        c.zkAcceptanceProof.epochNumber.toString(), c.zkAcceptanceProof.epochRootHex, c.zkAcceptanceProof.leafHashHex,
-    )
+    fun buildCertTbsDigest(c: HighLevelZkTlsCertificate): ByteArray =
+        if (!c.roleRecordDigestHex.isNullOrBlank()) {
+            DnisCrypto.domainHash(
+                "ElysiumX2/HighLevelZkTLS/TBS/v2",
+                c.certSerialHex, c.distributedId, c.icFingerprintHex, c.swarmName, c.pchGlobalHex, c.pchNameHex, c.dualBindHex,
+                c.notBefore.toString(), c.notAfter.toString(), c.ecdsaP384PublicKeyPem, c.hybridPublicKeyPem, c.hybridPqcPublicKeyHex,
+                c.zkAcceptanceProof.epochNumber.toString(), c.zkAcceptanceProof.epochRootHex, c.zkAcceptanceProof.leafHashHex,
+                c.roleRecordDigestHex.lowercase(), c.containerRole.orEmpty(), c.containerMode.orEmpty(), c.visibility.orEmpty(),
+            )
+        } else {
+            DnisCrypto.domainHash(
+                "ElysiumX2/HighLevelZkTLS/TBS/v1",
+                c.certSerialHex, c.distributedId, c.icFingerprintHex, c.swarmName, c.pchGlobalHex, c.pchNameHex, c.dualBindHex,
+                c.notBefore.toString(), c.notAfter.toString(), c.ecdsaP384PublicKeyPem, c.hybridPublicKeyPem, c.hybridPqcPublicKeyHex,
+                c.zkAcceptanceProof.epochNumber.toString(), c.zkAcceptanceProof.epochRootHex, c.zkAcceptanceProof.leafHashHex,
+            )
+        }
+
+    fun toJson(c: HighLevelZkTlsCertificate): org.json.JSONObject {
+        val pathArr = org.json.JSONArray()
+        for (s in c.zkAcceptanceProof.merklePath) {
+            pathArr.put(org.json.JSONObject().put("position", s.position).put("siblingHex", s.siblingHex))
+        }
+        val proofObj = org.json.JSONObject()
+            .put("version", c.zkAcceptanceProof.version)
+            .put("epochNumber", c.zkAcceptanceProof.epochNumber)
+            .put("epochRootHex", c.zkAcceptanceProof.epochRootHex)
+            .put("distributedId", c.zkAcceptanceProof.distributedId)
+            .put("icFingerprintHex", c.zkAcceptanceProof.icFingerprintHex)
+            .put("blindedOwnerHandleHex", c.zkAcceptanceProof.blindedOwnerHandleHex)
+            .put("leafHashHex", c.zkAcceptanceProof.leafHashHex)
+            .put("merklePath", pathArr)
+            .put("fiatShamirChallengeHex", c.zkAcceptanceProof.fiatShamirChallengeHex)
+            .put("zkWitnessResponseHex", c.zkAcceptanceProof.zkWitnessResponseHex)
+            .put("settledAt", c.zkAcceptanceProof.settledAt)
+        val sigObj = org.json.JSONObject()
+            .put("suiteId", c.hybridBindingSignature.suiteId)
+            .put("classicalSigBase64", c.hybridBindingSignature.classicalSigBase64)
+            .put("pqcTranscriptTagHex", c.hybridBindingSignature.pqcTranscriptTagHex).put("pqcSignatureHex", c.hybridBindingSignature.pqcTranscriptTagHex)
+            .put("pqcPublicKeyHex", c.hybridBindingSignature.pqcPublicKeyHex)
+        val out = org.json.JSONObject()
+            .put("version", c.version)
+            .put("certSerialHex", c.certSerialHex)
+            .put("distributedId", c.distributedId)
+            .put("icFingerprintHex", c.icFingerprintHex)
+            .put("swarmName", c.swarmName)
+            .put("pchGlobalHex", c.pchGlobalHex)
+            .put("pchNameHex", c.pchNameHex)
+            .put("dualBindHex", c.dualBindHex)
+            .put("notBefore", c.notBefore)
+            .put("notAfter", c.notAfter)
+            .put("ecdsaP384PublicKeyPem", c.ecdsaP384PublicKeyPem)
+            .put("hybridPublicKeyPem", c.hybridPublicKeyPem)
+            .put("hybridPqcPublicKeyHex", c.hybridPqcPublicKeyHex)
+            .put("zkAcceptanceProof", proofObj)
+            .put("ecdsaP384SignatureBase64", c.ecdsaP384SignatureBase64)
+            .put("hybridBindingSignature", sigObj)
+            .put("certFingerprintHex", c.certFingerprintHex)
+        if (!c.roleRecordDigestHex.isNullOrBlank()) out.put("roleRecordDigestHex", c.roleRecordDigestHex)
+        if (!c.containerRole.isNullOrBlank()) out.put("containerRole", c.containerRole)
+        if (!c.containerMode.isNullOrBlank()) out.put("containerMode", c.containerMode)
+        if (!c.visibility.isNullOrBlank()) out.put("visibility", c.visibility)
+        return out
+    }
+
+    fun fromJson(j: org.json.JSONObject): HighLevelZkTlsCertificate? = try {
+        val p = j.getJSONObject("zkAcceptanceProof")
+        val pathArr = p.optJSONArray("merklePath") ?: org.json.JSONArray()
+        val steps = ArrayList<MerkleProofStep>()
+        for (i in 0 until pathArr.length()) {
+            val s = pathArr.getJSONObject(i)
+            steps.add(MerkleProofStep(s.getString("position"), s.getString("siblingHex")))
+        }
+        val proof = ZkAcceptanceProof(
+            version = p.optInt("version", 1),
+            epochNumber = p.getLong("epochNumber"),
+            epochRootHex = p.getString("epochRootHex"),
+            distributedId = p.getString("distributedId"),
+            icFingerprintHex = p.getString("icFingerprintHex"),
+            blindedOwnerHandleHex = p.getString("blindedOwnerHandleHex"),
+            leafHashHex = p.getString("leafHashHex"),
+            merklePath = steps,
+            fiatShamirChallengeHex = p.getString("fiatShamirChallengeHex"),
+            zkWitnessResponseHex = p.getString("zkWitnessResponseHex"),
+            settledAt = p.optLong("settledAt", 0L),
+        )
+        val hs = j.getJSONObject("hybridBindingSignature")
+        val hybrid = HybridSignatureEnvelope(
+            suiteId = hs.getString("suiteId"),
+            classicalSigBase64 = hs.getString("classicalSigBase64"),
+            pqcTranscriptTagHex = hs.optString("pqcTranscriptTagHex", "").ifBlank { hs.optString("pqcSignatureHex", "") },
+            pqcPublicKeyHex = hs.getString("pqcPublicKeyHex"),
+        )
+        HighLevelZkTlsCertificate(
+            version = j.optInt("version", 1),
+            certSerialHex = j.getString("certSerialHex"),
+            distributedId = j.getString("distributedId"),
+            icFingerprintHex = j.getString("icFingerprintHex"),
+            swarmName = j.getString("swarmName"),
+            pchGlobalHex = j.getString("pchGlobalHex"),
+            pchNameHex = j.getString("pchNameHex"),
+            dualBindHex = j.getString("dualBindHex"),
+            notBefore = j.getLong("notBefore"),
+            notAfter = j.getLong("notAfter"),
+            ecdsaP384PublicKeyPem = j.getString("ecdsaP384PublicKeyPem"),
+            hybridPublicKeyPem = j.getString("hybridPublicKeyPem"),
+            hybridPqcPublicKeyHex = j.getString("hybridPqcPublicKeyHex"),
+            zkAcceptanceProof = proof,
+            ecdsaP384SignatureBase64 = j.getString("ecdsaP384SignatureBase64"),
+            hybridBindingSignature = hybrid,
+            certFingerprintHex = j.getString("certFingerprintHex"),
+            roleRecordDigestHex = j.optString("roleRecordDigestHex", "").ifBlank { null },
+            containerRole = j.optString("containerRole", "").ifBlank { null },
+            containerMode = j.optString("containerMode", "").ifBlank { null },
+            visibility = j.optString("visibility", "").ifBlank { null },
+        )
+    } catch (_: Exception) {
+        null
+    }
 
     fun mintHighLevelZkTlsCert(
         distributedId: String,
@@ -249,6 +366,10 @@ object DnisZkTls {
         swarm: SwarmConfig = DnisPch.PUBLIC_SWARM,
         ttlDays: Int = 90,
         nowMs: Long = System.currentTimeMillis(),
+        roleRecordDigestHex: String? = null,
+        containerRole: String? = null,
+        containerMode: String? = null,
+        visibility: String? = null,
     ): Pair<HighLevelZkTlsCertificate, java.security.PrivateKey> {
         val canonicalId = DnisPch.normalizeDistributedId(distributedId)
         val icBuf = DnisCrypto.unhex(icFingerprintHex)
@@ -261,9 +382,10 @@ object DnisZkTls {
             DnisCrypto.domainHash("ElysiumX2/HighLevelZkTLS/Serial", canonicalId, icBuf, pubPem, notBefore.toString()).copyOf(16),
         )
         val unsigned = HighLevelZkTlsCertificate(
-            1, serial, canonicalId, icFingerprintHex, swarm.networkName, DnisCrypto.hex(dual.pchGlobal), DnisCrypto.hex(dual.pchName),
+            if (roleRecordDigestHex != null) 2 else 1, serial, canonicalId, icFingerprintHex, swarm.networkName, DnisCrypto.hex(dual.pchGlobal), DnisCrypto.hex(dual.pchName),
             DnisCrypto.hex(dual.dualBind), notBefore, notAfter, pubPem, containerKeyPair.classicalPublicKeyPem, containerKeyPair.pqcPublicKeyHex,
             proof, "", HybridSignatureEnvelope(containerKeyPair.suiteId, "", "", ""), "",
+            roleRecordDigestHex, containerRole, containerMode, visibility,
         )
         val tbs = buildCertTbsDigest(unsigned)
         val sig = DnisCrypto.ecdsaP384Sign(tbs, priv)

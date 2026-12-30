@@ -24,7 +24,7 @@ object DnisPch {
         "dnis-gopher" to 0x09,
     )
 
-    private val LABEL_RE = Regex("^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]?$")
+    private val LABEL_RE = Regex("^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$")
     private val NODE_RE = Regex("^[1-9A-HJ-NP-Za-km-z]{14}$")
 
     fun isValidLabel(label: String): Boolean = LABEL_RE.matches(label)

@@ -72,7 +72,7 @@ class DnisDistributedAddressTest {
         // ICANN domains, wrong lengths, forbidden Base58 chars (0 O I l), other schemes
         for (bad in listOf("example.com", "https://example.com", "johnsmith.LQnLxY4H7MCYf", "johnsmith.LQnLxY4H7MCYfHX",
                 "johnsmith.0QnLxY4H7MCYfH", "johnsmith.OQnLxY4H7MCYfH", "johnsmith.IQnLxY4H7MCYfH", "johnsmith.lQnLxY4H7MCYfH",
-                "johnsmith.LQnLxY4H7MCYfH.elysium", "http://johnsmith.LQnLxY4H7MCYfH", "ftp://johnsmith.LQnLxY4H7MCYfH",
+                "http://johnsmith.LQnLxY4H7MCYfH", "ftp://johnsmith.LQnLxY4H7MCYfH",
                 "-bad.LQnLxY4H7MCYfH", "john smith.LQnLxY4H7MCYfH")) {
             assertNull(bad, DnisAddress.parse(bad))
         }

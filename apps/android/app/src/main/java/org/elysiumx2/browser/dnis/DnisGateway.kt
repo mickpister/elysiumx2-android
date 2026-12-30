@@ -75,7 +75,7 @@ object DnisGateway {
     /** Per-node-address status (key = service + ":" + canonical id). */
     private val targetStatus = HashMap<String, TargetStatus>()
 
-    fun targetKey(service: String, canonical: String): String = service + ":" + canonical.lowercase()
+    fun targetKey(service: String, canonical: String): String = service + ":" + DnisAddress.normalizeCanonicalKey(canonical)
 
     @Synchronized
     fun statusFor(service: String, canonical: String): TargetStatus? = targetStatus[targetKey(service, canonical)]
@@ -91,7 +91,10 @@ object DnisGateway {
     @Synchronized
     fun failedTargets(): List<String> = targetStatus.filterValues { it.state == TargetState.FAIL_CLOSED }.keys.sorted()
 
-    private fun defaultTransport(method: String, url: String, body: String?): GatewayResponse? {
+    private fun defaultTransport(method: String, url: String, body: String?): GatewayResponse? =
+        defaultTransportWithHeaders(method, url, body, emptyMap())
+
+    private fun defaultTransportWithHeaders(method: String, url: String, body: String?, extraHeaders: Map<String, String>): GatewayResponse? {
         assertOffMainThread("request(" + method + " " + url + ")")
         val u = URL(url)
         val host = u.host.lowercase()
@@ -105,6 +108,7 @@ object DnisGateway {
                 instanceFollowRedirects = false
                 useCaches = false
                 setRequestProperty("Accept", "*/*")
+                for ((k, v) in extraHeaders) setRequestProperty(k, v)
             }
             if (body != null) {
                 conn.doOutput = true
@@ -142,13 +146,26 @@ object DnisGateway {
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
-    fun gatewayUrlFor(parsed: ParsedDistributedAddress): String {
-        val irc = parsed.scheme == "elysium-irc"
-        val path = parsed.pathAndQuery.ifBlank { "/" }.let { if (it.startsWith("/")) it else "/" + it }
-        return routerBase() + (if (irc) "/dnis-irc/" else "/dnis/") + enc(parsed.canonical) + path
+    fun requestWithHeaders(method: String, url: String, body: String? = null, extraHeaders: Map<String, String> = emptyMap()): GatewayResponse? {
+        assertOffMainThread("requestWithHeaders")
+        return if (transport != null) transport!!.invoke(method, url, body) else defaultTransportWithHeaders(method, url, body, extraHeaders)
     }
 
-    fun serviceFor(parsed: ParsedDistributedAddress): String = if (parsed.scheme == "elysium-irc") "irc" else "site"
+    fun gatewayUrlFor(parsed: ParsedDistributedAddress): String {
+        val prefix = when (parsed.scheme) {
+            "elysium-irc" -> "/dnis-irc/"
+            "gopher" -> "/dnis-gopher/"
+            else -> "/dnis/"
+        }
+        val path = parsed.pathAndQuery.ifBlank { "/" }.let { if (it.startsWith("/")) it else "/" + it }
+        return routerBase() + prefix + enc(parsed.canonical) + path
+    }
+
+    fun serviceFor(parsed: ParsedDistributedAddress): String = when (parsed.scheme) {
+        "elysium-irc" -> "irc"
+        "gopher" -> "gopher"
+        else -> "site"
+    }
 
     data class LiveLoad(
         val parsed: ParsedDistributedAddress,
@@ -161,19 +178,44 @@ object DnisGateway {
     fun loadLive(parsed: ParsedDistributedAddress): LiveLoad {
         val service = serviceFor(parsed)
         val url = gatewayUrlFor(parsed)
-        val resp = request("GET", url)
+        val extraHeaders = LinkedHashMap<String, String>()
+        if (InAppDnisDaemon.isRunning() &&
+            DnisAddress.sameCanonical(parsed.canonical, InAppDnisDaemon.canonicalAddress) &&
+            InAppDnisDaemon.isPrivateContainer()
+        ) {
+            InAppDnisDaemon.createOwnerPrivateSession()?.let { tok ->
+                extraHeaders["X-Elysium-Private-Session"] = tok
+            }
+        }
+        val resp = if (extraHeaders.isEmpty()) request("GET", url) else requestWithHeaders("GET", url, null, extraHeaders)
         val (state, reason) = when {
             resp == null -> TargetState.FAIL_CLOSED to
                 "Local DNIS router at 127.0.0.1:17777 is not reachable; this node address fails closed (no clearnet DNS or IP fallback)."
-            resp.status in 200..299 -> (if (resp.viewOnly) TargetState.VIEW_ONLY else TargetState.LIVE) to "Loaded live from the local DNIS router."
-            resp.status in 300..399 -> TargetState.LIVE to "Redirect from the DNIS gateway."
-            resp.header("x-elysium-dnis-verified").equals("true", ignoreCase = true) -> TargetState.LIVE to ("HTTP " + resp.status)
+            resp.status == 403 -> TargetState.FAIL_CLOSED to
+                "Private container — owner only (blocked for this node only)."
+            resp.status in 200..299 && resp.header("x-elysium-dnis-verified").equals("true", ignoreCase = true) ->
+                (if (resp.viewOnly) TargetState.VIEW_ONLY else TargetState.LIVE) to "Loaded live from the local DNIS router."
+            resp.status in 300..399 && resp.header("x-elysium-dnis-verified").equals("true", ignoreCase = true) ->
+                TargetState.LIVE to "Redirect from the DNIS gateway."
             else -> TargetState.FAIL_CLOSED to
                 ("DNIS gateway returned HTTP " + resp.status + " for this node address; fail-closed for this node address only.")
         }
         recordStatus(service, parsed.canonical, state, reason)
         return LiveLoad(parsed, url, resp, state, reason)
     }
+
+    /** CONTRACT-v2 §4: per-node 10-step verification from local daemon. */
+    fun verifyNode(address: String): JSONObject? {
+        val resp = request("GET", routerBase() + "/api/verify-node?address=" + enc(address)) ?: return null
+        if (resp.status != 200) return null
+        val j = json(resp) ?: return null
+        if (!j.optBoolean("ok", false)) return null
+        return j
+    }
+
+    /** CONTRACT-v2 §5.2: aggregated gopher relay search across local node + verified garlic peers. */
+    fun gopherSearch(query: String, maxPeers: Int = 8, timeoutMs: Long = 4000): JSONObject? =
+        json(request("GET", routerBase() + "/api/gopher-search?q=" + enc(query) + "&maxPeers=" + maxPeers + "&timeoutMs=" + timeoutMs))
 
     private fun json(resp: GatewayResponse?): JSONObject? =
         resp?.let { runCatching { JSONObject(it.text()) }.getOrNull() }
@@ -182,7 +224,7 @@ object DnisGateway {
         val resp = request("GET", routerBase() + "/health")
             ?: return HealthResult(false, null, "dnis-container", null, "Connection refused or timed out on 127.0.0.1:" + ROUTER_PORT)
         val j = json(resp)
-        val ok = resp.status == 200 && (j == null || j.optBoolean("ok", true))
+        val ok = resp.status == 200 && j != null && j.optBoolean("ok", false)
         val err = if (ok) null else (j?.optString("error")?.takeIf { it.isNotBlank() } ?: ("HTTP " + resp.status))
         return HealthResult(ok, resp.status, j?.optString("service")?.takeIf { it.isNotBlank() } ?: "dnis-container", j, err)
     }
@@ -191,7 +233,7 @@ object DnisGateway {
         val resp = request("GET", ircBase() + "/health")
             ?: return HealthResult(false, null, "dnis-irc", null, "Connection refused or timed out on 127.0.0.1:" + IRC_PORT)
         val j = json(resp)
-        val ok = resp.status == 200 && (j == null || j.optBoolean("ok", true))
+        val ok = resp.status == 200 && j != null && j.optBoolean("ok", false)
         val err = if (ok) null else (j?.optString("error")?.takeIf { it.isNotBlank() } ?: ("HTTP " + resp.status))
         return HealthResult(ok, resp.status, j?.optString("service")?.takeIf { it.isNotBlank() } ?: "dnis-irc", j, err)
     }

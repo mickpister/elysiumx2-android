@@ -92,6 +92,9 @@ class MainActivity : AppCompatActivity() {
             android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
         }
         updateDnisEnvironmentFlags()
+        val persistentDnisRoot = java.io.File(filesDir, "elysium-dnis-persistent").apply { mkdirs() }
+        org.elysiumx2.browser.dnis.DnisRuntime.persistentRootDir = persistentDnisRoot
+        Thread { runCatching { org.elysiumx2.browser.dnis.ContainerPersistence.autoRestartAll(persistentDnisRoot) } }.apply { isDaemon = true }.start()
         runCatching { org.elysiumx2.browser.dnis.DnisForegroundService.start(this) }
         webView = findViewById(R.id.webview)
         omnibox = findViewById(R.id.omnibox)
@@ -247,7 +250,7 @@ class MainActivity : AppCompatActivity() {
                             referrer = referrer,
                         ),
                     )
-                    val html = org.elysiumx2.browser.dnis.DnisPages.renderOnboarding(darkMode)
+                    val html = org.elysiumx2.browser.dnis.DnisPages.renderOnboarding(darkMode, developerMode = developerMode)
                     return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(html.toByteArray()))
                 }
                 if (isIrcWizardUrl(url)) {
@@ -257,8 +260,9 @@ class MainActivity : AppCompatActivity() {
                 org.elysiumx2.browser.dnis.DnisAddress.parse(url)?.let { parsed ->
                     val gw = org.elysiumx2.browser.dnis.DnisGateway
                     val load = gw.loadLive(parsed)
+                    val verifyJson = gw.verifyNode(parsed.canonical)?.also { org.elysiumx2.browser.dnis.DnisRuntime.recordVerifyNode(parsed.canonical, it) }
                     val checks = if (load.state == org.elysiumx2.browser.dnis.DnisGateway.TargetState.FAIL_CLOSED) gw.routerChecks(parsed.canonical) else null
-                    val html = org.elysiumx2.browser.dnis.DnisPages.renderLiveDistributedAddress(load, checks, darkMode)
+                    val html = org.elysiumx2.browser.dnis.DnisPages.renderLiveDistributedAddress(load, checks, darkMode, developerMode, verifyJson)
                     return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(html.toByteArray()))
                 }
                 if (url.startsWith("elysium:")) {
@@ -858,15 +862,31 @@ class MainActivity : AppCompatActivity() {
                 pendingBareDomainUrl = null
                 openIrcWizard(next)
             }
-            next.startsWith("elysium:") -> {
-                pendingBareDomainRaw = null
-                pendingBareDomainUrl = null
-                openInternal(next)
-            }
-            org.elysiumx2.browser.dnis.DnisAddress.parse(next) != null -> {
+            org.elysiumx2.browser.dnis.DnisAddress.classifyInput(next) is org.elysiumx2.browser.dnis.AddressClassification.Node -> {
                 pendingBareDomainRaw = null
                 pendingBareDomainUrl = null
                 openDnisAddress(next)
+            }
+            org.elysiumx2.browser.dnis.DnisAddress.classifyInput(next) is org.elysiumx2.browser.dnis.AddressClassification.BlockedInvalidNode -> {
+                val blocked = org.elysiumx2.browser.dnis.DnisAddress.classifyInput(next) as org.elysiumx2.browser.dnis.AddressClassification.BlockedInvalidNode
+                pendingBareDomainRaw = null
+                pendingBareDomainUrl = null
+                pageUrl = next
+                omnibox.setText(next)
+                refreshLock(next)
+                renderDnisFavicon("red")
+                webView.loadDataWithBaseURL(
+                    "https://elysium.local/",
+                    org.elysiumx2.browser.dnis.DnisPages.renderBlockedInvalidAddress(blocked.raw, blocked.reason, darkMode),
+                    "text/html",
+                    "utf-8",
+                    next,
+                )
+            }
+            next.startsWith("elysium:", ignoreCase = true) -> {
+                pendingBareDomainRaw = null
+                pendingBareDomainUrl = null
+                openInternal(next)
             }
             next.startsWith("gopher://", ignoreCase = true) -> {
                 pendingBareDomainRaw = null
@@ -892,7 +912,27 @@ class MainActivity : AppCompatActivity() {
 
     private fun isDnisSchemeUrl(url: String): Boolean {
         val lower = url.trim().lowercase()
-        return lower.startsWith("dnis://") || lower.startsWith("elysium-irc://")
+        return lower.startsWith("dnis://") || lower.startsWith("elysium-irc://") ||
+            org.elysiumx2.browser.dnis.DnisAddress.parse(url) != null
+    }
+
+    /** Render the DNIS site favicon wrapped inside the verification padlock color ring (green only when verified, zero clearnet fetch). */
+    private fun renderDnisFavicon(lockState: String) {
+        val fav = findViewById<ImageView>(R.id.favicon)
+        val ringColor = when (lockState) {
+            "green" -> Color.parseColor("#1F8A3B")
+            "amber" -> Color.parseColor("#C47B00")
+            else -> Color.parseColor("#C62828")
+        }
+        val ring = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#101318"))
+            setStroke(5, ringColor)
+        }
+        fav.background = ring
+        fav.setPadding(6, 6, 6, 6)
+        fav.setImageResource(R.mipmap.ic_launcher)
+        fav.visibility = View.VISIBLE
     }
 
     /**
@@ -904,28 +944,34 @@ class MainActivity : AppCompatActivity() {
         val gen = searchGeneration.incrementAndGet()
         stopSearchIndicator()
         val parsed = org.elysiumx2.browser.dnis.DnisAddress.parse(url) ?: return
-        pageUrl = parsed.navigationUrl
-        omnibox.setText(parsed.navigationUrl)
-        findViewById<ImageView>(R.id.favicon).apply { setImageDrawable(null); visibility = View.GONE }
+        pageUrl = parsed.displayUrl
+        omnibox.setText(parsed.displayUrl)
+        renderDnisFavicon("amber")
         refreshLock(pageUrl)
-        val loading = InternalPages.renderLoadingSearch(parsed.navigationUrl, "organic", darkMode)
+        val loading = InternalPages.renderLoadingSearch(parsed.displayUrl, "organic", darkMode)
         webView.loadDataWithBaseURL("https://elysium.local/", loading, "text/html", "utf-8", pageUrl)
         Thread {
             val gw = org.elysiumx2.browser.dnis.DnisGateway
+            val verifyJson = gw.verifyNode(parsed.canonical)?.also {
+                org.elysiumx2.browser.dnis.DnisRuntime.recordVerifyNode(parsed.canonical, it)
+            }
             val load = gw.loadLive(parsed)
             val checks = if (load.state == org.elysiumx2.browser.dnis.DnisGateway.TargetState.FAIL_CLOSED) gw.routerChecks(parsed.canonical) else null
-            var html = org.elysiumx2.browser.dnis.DnisPages.renderLiveDistributedAddress(load, checks, darkMode)
+            var html = org.elysiumx2.browser.dnis.DnisPages.renderLiveDistributedAddress(load, checks, darkMode, developerMode, verifyJson)
             val resp = load.response
             if (load.state != org.elysiumx2.browser.dnis.DnisGateway.TargetState.FAIL_CLOSED && resp != null && resp.status in 300..399) {
                 val loc = resp.header("location")
                 html = org.elysiumx2.browser.dnis.DnisPages.renderLiveDistributedAddress(
-                    load.copy(reason = "Redirect to " + (loc ?: "")), null, darkMode,
+                    load.copy(reason = "Redirect to " + (loc ?: "")), null, darkMode, developerMode, verifyJson,
                 )
             }
+            val padState = org.elysiumx2.browser.dnis.DnisRuntime.padlockFor(parsed).lockState
             runOnUiThread {
                 if (searchGeneration.get() == gen) {
-                    pageUrl = parsed.navigationUrl
-                    omnibox.setText(parsed.navigationUrl)
+                    pageUrl = parsed.displayUrl
+                    omnibox.setText(parsed.displayUrl)
+                    renderDnisFavicon(padState)
+                    refreshLock(pageUrl)
                     webView.loadDataWithBaseURL("https://elysium.local/", html, "text/html", "utf-8", pageUrl)
                 }
             }
@@ -1089,7 +1135,7 @@ class MainActivity : AppCompatActivity() {
                         if (target == "irc" && pageUrl.startsWith("elysium://irc")) {
                             webView.loadDataWithBaseURL("https://elysium.local/", org.elysiumx2.browser.dnis.DnisPages.renderIrcWizard(darkMode, status!!), "text/html", "utf-8", pageUrl)
                         } else if (target != "irc" && pageUrl.startsWith("elysium://dnis")) {
-                            webView.loadDataWithBaseURL("https://elysium.local/", org.elysiumx2.browser.dnis.DnisPages.renderOnboarding(darkMode), "text/html", "utf-8", pageUrl)
+                            webView.loadDataWithBaseURL("https://elysium.local/", org.elysiumx2.browser.dnis.DnisPages.renderOnboarding(darkMode, developerMode = developerMode), "text/html", "utf-8", pageUrl)
                         }
                     }
                     return@Thread
@@ -1110,12 +1156,12 @@ class MainActivity : AppCompatActivity() {
             omnibox.setText("elysium://dnis")
             refreshLock(url)
             findViewById<ImageView>(R.id.favicon).apply { setImageDrawable(null); visibility = View.GONE }
-            val immediateHtml = org.elysiumx2.browser.dnis.DnisPages.renderOnboarding(darkMode)
+            val immediateHtml = org.elysiumx2.browser.dnis.DnisPages.renderOnboarding(darkMode, developerMode = developerMode)
             webView.loadDataWithBaseURL("https://elysium.local/", immediateHtml, "text/html", "utf-8", url)
             Thread {
                 org.elysiumx2.browser.dnis.DnisActionGuard.applyIfAuthorized(url, dnisSource)
                 org.elysiumx2.browser.dnis.DnisRuntime.refreshGatewayState()
-                val updatedHtml = org.elysiumx2.browser.dnis.DnisPages.renderOnboarding(darkMode)
+                val updatedHtml = org.elysiumx2.browser.dnis.DnisPages.renderOnboarding(darkMode, developerMode = developerMode)
                 runOnUiThread {
                     handleDnisWizardNativeEffects()
                     if (pageUrl.startsWith("elysium://dnis")) {
@@ -1302,18 +1348,43 @@ class MainActivity : AppCompatActivity() {
     private fun showLock() {
         org.elysiumx2.browser.dnis.DnisAddress.parse(pageUrl)?.let { parsed ->
             val pad = org.elysiumx2.browser.dnis.DnisRuntime.padlockFor(parsed)
-            val c = pad.checks
+            val vn = org.elysiumx2.browser.dnis.DnisRuntime.verifyNodeFor(parsed.canonical)
+            val statusLabel = when (pad.lockState) {
+                "green" -> "Verified"
+                "red" -> "Blocked for this node only"
+                else -> "Not verified"
+            }
+            val role = vn?.optString("containerRole", "")?.takeIf { it.isNotBlank() && it != "null" }
+            val mode = vn?.optString("containerMode", "")?.takeIf { it.isNotBlank() && it != "null" }
+            val roleLine = if (role != null && mode != null) "$role / $mode" else "node"
             val msg = buildString {
-                append("Internal High-Level ZK-TLS: ").append(pad.lockState.uppercase()).append(" padlock\n\n")
-                append(pad.reason).append("\n\n")
-                append("Distributed Address Network ID: ").append(parsed.canonical).append("\n")
-                append("ECDSA P-384 leaf signature: ").append(if (c.ecdsaP384Valid) "valid" else "not verified").append("\n")
-                append("Hybrid Ed25519 + ML-DSA-65 binding: ").append(if (c.hybridBindingValid) "valid" else "not verified").append("\n")
-                append("Dual-matched PCHMessageStart: ").append(if (c.dualMatchValid) "valid" else "not verified").append("\n")
-                append("IC_container pin: ").append(if (c.icPinValid) "valid" else "not verified").append("\n")
-                append("Validity window: ").append(if (c.timeWindowValid) "valid" else "not verified").append("\n")
-                append("ZK rollup settled: ").append(if (c.zkRollupSettled) "yes" else "pending").append("\n")
-                append("Genesis Leaf 0 root: ").append(if (c.genesisRootValid) "valid" else "mismatch")
+                append("Address: ").append(parsed.displayAddress).append("\n")
+                append("Status: ").append(statusLabel).append("\n")
+                append("Padlock: ").append(pad.lockState.uppercase()).append("\n")
+                append("Role / Mode: ").append(roleLine)
+                if (developerMode) {
+                    append("\n\n--- Developer Mode: 10-Step Verification ---\n")
+                    val steps = vn?.optJSONObject("steps")
+                    val order = listOf("normalization", "networkId", "identityBinding", "mlDsa", "zkLiveness", "role", "lease", "garlicPath", "padlock", "failClosedScope")
+                    if (steps != null) {
+                        for (k in order) {
+                            val s = steps.optJSONObject(k) ?: continue
+                            val st = if (s.optBoolean("passed", false)) "PASS" else s.optString("status", "FAIL").uppercase()
+                            append(k).append(": ").append(st).append(" — ").append(s.optString("summary", "")).append("\n")
+                        }
+                    } else {
+                        val c = pad.checks
+                        append("ECDSA P-384: ").append(if (c.ecdsaP384Valid) "PASS" else "FAIL").append("\n")
+                        append("Hybrid Ed25519 + ML-DSA-65: ").append(if (c.hybridBindingValid) "PASS" else "FAIL").append("\n")
+                        append("Dual-matched PCH: ").append(if (c.dualMatchValid) "PASS" else "FAIL").append("\n")
+                        append("IC pin: ").append(if (c.icPinValid) "PASS" else "FAIL").append("\n")
+                        append("Validity window: ").append(if (c.timeWindowValid) "PASS" else "FAIL").append("\n")
+                        append("ZK rollup settled: ").append(if (c.zkRollupSettled) "PASS" else "UNVERIFIED").append("\n")
+                        append("Genesis Leaf 0 root: ").append(if (c.genesisRootValid) "PASS" else "FAIL")
+                    }
+                } else {
+                    append("\n\nEnable Developer Mode in ⋮ menu for the 10 verification rows.")
+                }
             }
             AlertDialog.Builder(this)
                 .setTitle("DNIS Security · " + parsed.canonical)
@@ -1495,3 +1566,4 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.vaultEntries).text = vault.list().joinToString("\n") { it.origin }.ifBlank { "No saved sites" }
     }
 }
+

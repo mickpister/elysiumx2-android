@@ -48,7 +48,7 @@ class DnisForegroundService : Service() {
         }
         ensureChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
-        val dir = File(filesDir, "dnis-daemon")
+        val dir = File(filesDir, "elysium-dnis-persistent/containers/mobile")
         Thread {
             InAppDnisDaemon.start(dir)
         }.start()

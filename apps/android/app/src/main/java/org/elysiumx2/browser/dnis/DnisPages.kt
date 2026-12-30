@@ -121,7 +121,7 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
         return sb.toString()
     }
 
-    fun renderOnboarding(darkMode: Boolean, actionToken: String = DnisActionGuard.token()): String {
+    fun renderOnboarding(darkMode: Boolean, actionToken: String = DnisActionGuard.token(), developerMode: Boolean = false): String {
         val rt = DnisRuntime
         val status = rt.daemonStatus()
         val o = rt.onboarding
@@ -189,6 +189,61 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
         }
         sb.append("</div>")
 
+        // CONTRACT-v2 §1: Unified container role, mode, visibility & already-assigned auto-detection
+        val assignedNotice = InAppDnisDaemon.alreadyAssignedNotice()
+        sb.append("<div class='card' id='container-role-setup'><h2>Format Container Role &amp; Visibility</h2>")
+        if (assignedNotice != null) {
+            sb.append("<p class='done' id='already-assigned-notice'>" + escape(assignedNotice) + "</p>")
+        }
+        rt.roleActionNote?.let { sb.append("<p class='muted'>" + escape(it) + "</p>") }
+        sb.append("<p><strong>Format container as:</strong></p><p>")
+        sb.append("<a class='btn" + (if (rt.selectedContainerRole == "irc-forum") "" else " off") + "' href='" + act(actionToken, "action=set-container-role&amp;role=irc-forum") + "'>1) IRC chat forum</a>")
+        sb.append("<a class='btn" + (if (rt.selectedContainerRole == "linux-kernel") "" else " off") + "' href='" + act(actionToken, "action=set-container-role&amp;role=linux-kernel") + "'>2) Linux kernel</a></p>")
+        if (rt.selectedContainerRole == "linux-kernel") {
+            sb.append("<p><strong>Linux kernel container mode:</strong></p><p>")
+            sb.append("<a class='btn" + (if (rt.selectedContainerMode == "web-server") "" else " off") + "' href='" + act(actionToken, "action=set-container-mode&amp;mode=web-server") + "'>" + (if (rt.selectedContainerMode == "web-server") "☑ " else "☐ ") + "Web server (public site)</a>")
+            sb.append("<a class='btn" + (if (rt.selectedContainerMode == "private-desktop") "" else " off") + "' href='" + act(actionToken, "action=set-container-mode&amp;mode=private-desktop") + "'>" + (if (rt.selectedContainerMode == "private-desktop") "☑ " else "☐ ") + "Private container (desktop environment, owner-only, VNC-style)</a></p>")
+        }
+        sb.append("<p><strong>Visibility:</strong> ")
+        sb.append("<a class='btn" + (if (rt.selectedVisibility == "public") "" else " off") + "' href='" + act(actionToken, "action=set-visibility&amp;visibility=public") + "'>Public</a>")
+        sb.append("<a class='btn" + (if (rt.selectedVisibility == "private") "" else " off") + "' href='" + act(actionToken, "action=set-visibility&amp;visibility=private") + "'>Private (owner-only)</a></p>")
+        if (InAppDnisDaemon.isRunning()) {
+            sb.append("<p><a class='btn' href='" + act(actionToken, "action=open-own-node") + "'>Open My Container (elysium://" + escape(InAppDnisDaemon.canonicalAddress) + ".elysium)</a>")
+            sb.append("<a class='btn off' href='" + act(actionToken, "action=reformat-role") + "'>Reformat Container Role...</a></p>")
+            if (rt.pendingReformatConfirm) {
+                sb.append("<div class='card' id='reformat-confirm-card' style='border:2px solid #C62828'><h3 class='err'>Confirm Container Role Reformat</h3>")
+                sb.append("<p>Reformatting will issue a new signed role record at sequence+1 for <strong>" + escape(rt.selectedContainerRole + "/" + rt.selectedContainerMode + " (" + rt.selectedVisibility + ")") + "</strong>. Export your keys first to keep a backup.</p>")
+                sb.append("<p>" + exportButtons(actionToken) + "</p>")
+                sb.append("<p><a class='btn' href='" + act(actionToken, "action=reformat-role&amp;confirm=1") + "'>Confirm Reformat &amp; Sign (Root Challenge)</a>")
+                sb.append("<a class='btn off' href='" + act(actionToken, "action=cancel-reformat") + "'>Cancel</a></p></div>")
+            }
+        }
+        sb.append("</div>")
+
+        // PLAN-v2 §1b: Persistent Assigned Containers, auto-restart status & per-container Delete button
+        val pRoot = rt.persistentRootDir
+        if (pRoot != null) {
+            val saved = ContainerPersistence.listContainers(pRoot)
+            if (saved.isNotEmpty()) {
+                sb.append("<div class='card' id='persistent-containers'><h2>Assigned Persistent Containers</h2>")
+                for (c in saved) {
+                    val st = ContainerPersistence.runtimeStatusByLabel[c.label.lowercase()]
+                    val isRun = st?.running == true || (InAppDnisDaemon.isRunning() && DnisAddress.sameCanonical(InAppDnisDaemon.canonicalAddress, c.nodeAddress))
+                    val statusStr = if (isRun) "<span class='done'>Running</span>" else "<span class='muted'>" + escape(st?.statusMessage ?: "Stopped") + "</span>"
+                    sb.append("<p><strong>" + escape(c.role + "/" + c.mode) + "</strong> (" + escape(c.visibility) + ") · <code>elysium://" + escape(c.nodeAddress) + ".elysium</code> · " + statusStr + " ")
+                    sb.append("<a class='btn off' href='" + act(actionToken, "action=delete-container-prompt&amp;label=" + DnisRuntime.enc(c.label)) + "'>Delete container</a></p>")
+                    if (rt.pendingDeleteContainerLabel.equals(c.label, ignoreCase = true)) {
+                        sb.append("<div class='card' id='delete-container-warning' style='border:2px solid #C62828'><h3 class='err'>Delete Container Warning</h3>")
+                        sb.append("<p>This permanently deletes <strong>" + escape(c.role + "/" + c.mode) + "</strong> at <code>" + escape(c.nodeAddress) + "</code>, its keys and data. Export keys first?</p>")
+                        sb.append("<p>" + exportButtons(actionToken) + "</p>")
+                        sb.append("<p><a class='btn' style='background:#C62828' href='" + act(actionToken, "action=delete-container-confirm&amp;label=" + DnisRuntime.enc(c.label) + "&amp;confirm=1") + "'>Delete permanently</a>")
+                        sb.append("<a class='btn off' href='" + act(actionToken, "action=cancel-delete-container") + "'>Cancel</a></p></div>")
+                    }
+                }
+                sb.append("</div>")
+            }
+        }
+
         sb.append("<div class='card'><h2>Step 3 · Cryptographic DNIS Name Registration " + stepBadge(3) + "</h2>")
         sb.append("<p class='muted'>Your full address <code>&lt;label&gt;.&lt;14-char-Base58-ID&gt;</code> is bound to your keys, proof-of-work, and PCHMessageStart, so it is self-unique. There is no central or persistent registry to query.</p>")
         sb.append("<form action='elysium://dnis' method='get'><input type='hidden' name='token' value='" + escape(actionToken) + "'/><input type='hidden' name='action' value='register'/>")
@@ -196,8 +251,8 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
         sb.append("<select name='tier'>" + listOf(150, 250, 500).joinToString("") { "<option value='" + it + "'" + (if (it == rt.selectedTierMb) " selected" else "") + ">" + it + " MB</option>" } + "</select>")
         sb.append("<button class='btn' type='submit'>Register cryptographic name</button></form>")
         if (o != null) {
-            sb.append("<p>Distributed Address Network ID: <strong>" + escape(o.distributedId) + "</strong></p>")
-            sb.append("<p class='muted'>IC_container (512-bit)</p><pre>" + o.icFingerprintHex + "</pre>")
+            sb.append("<p>Node address: <strong>elysium://" + escape(o.distributedId) + ".elysium</strong></p>")
+            if (developerMode) sb.append("<p class='muted'>IC_container (512-bit)</p><pre>" + o.icFingerprintHex + "</pre>")
             sb.append("<p>Central registry queried: <strong>no</strong> · Persistent nodes required: <strong>no</strong></p>")
             val pad = DnisZkTls.verifyHighLevelZkTlsCert(o.certificate, o.distributedId, o.rollup)
             sb.append("<p>Internal High-Level ZK-TLS padlock: " + padlockHtml(pad.lockState) + " <span class='muted'>" + escape(pad.reason) + "</span></p>")
@@ -222,7 +277,7 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
             sb.append("<p>Endpoint: <code>" + escape(card.localhostEndpoint) + "</code> (localhost only, key-only, password auth disabled)</p>")
             sb.append("<p class='muted'>Pinned BusyBox host key fingerprint</p><pre>" + escape(c.pinnedHostKeyFingerprint) + "</pre>")
             sb.append("<p class='muted'>Ed25519 client public key</p><pre>" + escape(c.clientPublicKeyPem) + "</pre>")
-            sb.append("<p class='muted'>Ed25519 client private key (keep private)</p>" + exportButtons(actionToken) + "<pre>" + escape(c.clientPrivateKeyPem) + "</pre>")
+            sb.append("<p class='muted'>Ed25519 client private key (keep private)</p>" + exportButtons(actionToken) + (if (developerMode) "<pre>" + escape(c.clientPrivateKeyPem) + "</pre>" else "<p class='muted'>Enable Developer Mode to inspect raw private key PEM inline, or use Export Private Key above.</p>"))
             sb.append("<p class='muted'>SSH keys &amp; config prepared — run the Wizard Complete Script below to install, build, and start <code>127.0.0.1:" + c.binding.port + "</code>. Nothing is listening on that port yet.</p>")
             sb.append("<p class='muted'>SSH config (" + escape(c.binding.configFilePath) + ")</p><pre>" + escape(c.sshConfigSnippet) + "</pre>")
             sb.append("<p class='muted'>Connect</p><pre>" + escape(card.sshCommand) + "</pre>")
@@ -277,7 +332,7 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
         sb.append("<a class='btn" + (if (current == false) "" else " off") + "' href='" + act(actionToken, "action=discoverability&amp;approved=0") + "'>No</a>")
         sb.append("<a class='btn off' href='" + act(actionToken, "action=discoverability-refresh") + "'>Refresh</a></p>")
         rt.discoverabilityNote?.let { sb.append("<p class='muted'>" + escape(it) + "</p>") }
-        sb.append("<p class='muted'>Choosing Yes lets this node broadcast ZK-verified liveness and its Network ID through gossip; choosing No keeps it local / direct-invite only. ")
+        sb.append("<p class='muted'>Choosing Yes lets this node broadcast ZK-verified liveness and its node address through gossip; choosing No keeps it local / direct-invite only. ")
         sb.append("<a href='" + DnisGateway.DISCOVERABILITY_WIKI_URL + "'>Learn more: Zero-Knowledge Discoverability and Gossip</a></p></div>")
         return sb.toString()
     }
@@ -319,30 +374,92 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
      * response view-only, the Apache-style read-only default page is rendered as served. A failure
      * fails closed for this Network ID only.
      */
-    fun renderLiveDistributedAddress(load: DnisGateway.LiveLoad, checks: DnisGateway.RouterChecks?, darkMode: Boolean): String {
-        val resp = load.response
-        if (load.state != DnisGateway.TargetState.FAIL_CLOSED && resp != null) {
-            val ct = resp.header("content-type").orEmpty().lowercase()
-            val strip = dnisHeaderStrip(load)
-            if (ct.contains("text/html") || ct.isBlank()) {
-                return injectAfterBody(resp.text(), strip)
-            }
-            val sb = StringBuilder()
-            sb.append(strip)
-            sb.append("<div class='card'><pre>" + escape(resp.text()) + "</pre></div>")
-            return shell("DNIS Distributed Address", sb.toString(), darkMode)
-        }
+    private fun verifyNodeDevRowsHtml(verifyNode: org.json.JSONObject): String {
+        val steps = verifyNode.optJSONObject("steps") ?: return ""
+        val order = listOf("normalization", "networkId", "identityBinding", "mlDsa", "zkLiveness", "role", "lease", "garlicPath", "padlock", "failClosedScope")
         val sb = StringBuilder()
-        sb.append("<div class='card' id='dnis-fail-closed' style='border:2px solid #C62828'><h2 class='err'>Fail-closed: " + escape(load.parsed.navigationUrl) + "</h2>")
-        sb.append("<p>" + escape(load.reason) + "</p>")
-        resp?.let { sb.append("<p class='muted'>Gateway HTTP status: " + it.status + "</p><pre>" + escape(it.text().take(2000)) + "</pre>") }
-        sb.append("<p class='muted'>Only this Network ID is affected; every other DNIS Network ID, IRC container and normal website keeps working.</p></div>")
-        if (resp != null) sb.append(dnisHeaderStrip(load))
-        checks?.let { sb.append(routerChecksHtml(it)) }
-        sb.append("<p><a class='btn' href='elysium://dnis'>Open DNIS &amp; BusyBox onboarding</a></p>")
-        return shell("DNIS Distributed Address", sb.toString(), darkMode)
+        sb.append("<div class='card' id='dnis-verify-dev-rows'><h2>Developer Mode · 10-Step Per-Node Verification</h2>")
+        for (k in order) {
+            val s = steps.optJSONObject(k) ?: continue
+            val passed = s.optBoolean("passed", false)
+            val badge = if (passed) "<span class='done'>PASS</span>" else "<span class='err'>" + escape(s.optString("status", "fail").uppercase()) + "</span>"
+            sb.append("<p><code>" + escape(k) + "</code>: " + badge + " · " + escape(s.optString("summary", "")) + "</p>")
+        }
+        sb.append("</div>")
+        return sb.toString()
     }
 
+    private fun endUserVerificationBanner(load: DnisGateway.LiveLoad, verifyNode: org.json.JSONObject?): String {
+        val padState = when {
+            verifyNode != null -> verifyNode.optString("padlock", "amber")
+            load.state == DnisGateway.TargetState.FAIL_CLOSED -> "red"
+            else -> "amber"
+        }
+        val statusText = when (padState) {
+            "green" -> "Verified"
+            "red" -> "Blocked for this node only"
+            else -> "Not verified"
+        }
+        val role = verifyNode?.optString("containerRole", "")?.takeIf { it.isNotBlank() && it != "null" }
+        val mode = verifyNode?.optString("containerMode", "")?.takeIf { it.isNotBlank() && it != "null" }
+        val roleMode = if (role != null && mode != null) "$role / $mode" else (load.response?.header("x-elysium-dnis-container-mode") ?: "node")
+        return "<div class='card' id='dnis-end-user-status' style='padding:10px 14px;margin:8px;font-family:system-ui,sans-serif'>" +
+            "<strong>" + escape(load.parsed.displayAddress) + "</strong> · " +
+            padlockHtml(padState) + " <strong>" + escape(statusText) + "</strong> · " +
+            "<span class='muted'>" + escape(roleMode) + "</span></div>"
+    }
+
+    /**
+     * Renders a live distributed-address load from the local DNIS router.
+     * End-user view: address, Verified / Not verified / Blocked for this node only, padlock, role/mode.
+     * Developer Mode: adds the X-Elysium-DNIS-* header strip, 10 /api/verify-node rows, and router checks.
+     */
+    fun renderLiveDistributedAddress(
+        load: DnisGateway.LiveLoad,
+        checks: DnisGateway.RouterChecks?,
+        darkMode: Boolean,
+        developerMode: Boolean = false,
+        verifyNode: org.json.JSONObject? = null,
+    ): String {
+        val resp = load.response
+        val banner = endUserVerificationBanner(load, verifyNode)
+        val devBlocks = if (developerMode) {
+            dnisHeaderStrip(load) + (verifyNode?.let { verifyNodeDevRowsHtml(it) } ?: "")
+        } else ""
+
+        if (load.state != DnisGateway.TargetState.FAIL_CLOSED && resp != null) {
+            val ct = resp.header("content-type").orEmpty().lowercase()
+            if (ct.contains("text/html") || ct.isBlank()) {
+                return injectAfterBody(resp.text(), banner + devBlocks)
+            }
+            val sb = StringBuilder()
+            sb.append(banner)
+            if (developerMode) sb.append(devBlocks)
+            sb.append("<div class='card'><pre>" + escape(resp.text()) + "</pre></div>")
+            return shell("DNIS Node", sb.toString(), darkMode)
+        }
+        val sb = StringBuilder()
+        sb.append(banner)
+        sb.append("<div class='card' id='dnis-fail-closed' style='border:2px solid #C62828'><h2 class='err'>Blocked for this node only: " + escape(load.parsed.displayAddress) + "</h2>")
+        sb.append("<p>" + escape(load.reason) + "</p>")
+        if (developerMode) {
+            resp?.let { sb.append("<p class='muted'>Gateway HTTP status: " + it.status + "</p><pre>" + escape(it.text().take(2000)) + "</pre>") }
+            sb.append(devBlocks)
+            checks?.let { sb.append(routerChecksHtml(it)) }
+        }
+        sb.append("<p class='muted'>Only this node address is affected; every other DNIS node, IRC container and normal website keeps working.</p></div>")
+        sb.append("<p><a class='btn' href='elysium://dnis'>Open DNIS &amp; BusyBox setup</a></p>")
+        return shell("DNIS Node · Blocked", sb.toString(), darkMode)
+    }
+
+    fun renderBlockedInvalidAddress(raw: String, reason: String, darkMode: Boolean): String {
+        val sb = StringBuilder()
+        sb.append("<div class='card' id='dnis-invalid-address' style='border:2px solid #C62828'><h2 class='err'>Blocked for this node only</h2>")
+        sb.append("<p>Address: <code>" + escape(raw) + "</code></p>")
+        sb.append("<p>" + escape(reason) + "</p>")
+        sb.append("<p class='muted'>Explicit elysium://, dnis://, or elysium-irc:// addresses with an invalid 14-character Base58 nodeId fail closed for this target only and never fall back to clearnet DNS or search.</p></div>")
+        return shell("Blocked Node Address", sb.toString(), darkMode)
+    }
     private fun ircAct(actionToken: String, query: String): String =
         "elysium://irc?token=" + escape(actionToken) + "&amp;" + query
 
