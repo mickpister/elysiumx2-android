@@ -166,6 +166,7 @@ object InAppDnisDaemon {
             ipReplacementTable[ircHostAddress] = syntheticIpFor(ircHostAddress)
             services["gopher"] = ServiceEntry("gopher", "http://127.0.0.1:" + boundGatewayPort, "dnis-gopher", System.currentTimeMillis())
             ircRegisteredWithRouter = registerIrcServiceSigned("http://127.0.0.1:" + boundIrcPort)
+            registrationTokenFingerprint = computeRegistrationTokenFingerprint()
             DnisRuntime.persistentRootDir?.let { root ->
                 val lbl = canonicalAddress.substringBefore(".").ifBlank { "mobile" }
                 ContainerPersistence.saveContainer(
@@ -297,7 +298,7 @@ object InAppDnisDaemon {
         canonicalAddress = label + "." + nodeId
         ircHostAddress = ircLabel + "." + ircId
         ircNetworkId = ircHostAddress
-        registrationTokenFingerprint = DnisCrypto.hex(DnisCrypto.domainHash("ElysiumX2/RegToken/v1", canonicalAddress, mlDsaPubHex)).take(32)
+        registrationTokenFingerprint = computeRegistrationTokenFingerprint()
         GarlicPeerTransport.initLocalHop(nodeId)
         val idFile = File(storageDir, "node-address.json")
         runCatching {
@@ -1320,6 +1321,60 @@ object InAppDnisDaemon {
 
     fun advertisedPeerEndpoint(): String = "http://127.0.0.1:" + boundPeerPort
 
+    private fun subProtocolsCanonicalJson(): String =
+        "{\"site\":true,\"irc\":" + services.containsKey("irc") + ",\"gopher\":true}"
+
+    private fun containerInstanceId(): String = "android-" + canonicalAddress
+
+    private fun computeRegistrationTokenFingerprint(): String = DnisCrypto.hex(
+        DnisCrypto.domainHash(
+            "ElysiumX2/DNIS/RegistrationFingerprint/v2",
+            canonicalAddress,
+            containerInstanceId(),
+            subProtocolsCanonicalJson(),
+            edPubPem,
+            mlDsaPubHex,
+            DnisGenesis.GENESIS_ANCHOR_HEX,
+        ),
+    )
+
+    /** Signed container registration token (elysiumx2-dnis-registration-token/2) for cross-node /dnis-peer/ping interop. */
+    fun issueRegistrationToken(pingNonce: String): JSONObject {
+        val now = System.currentTimeMillis()
+        val expiresAt = now + 5 * 60_000L
+        val subJson = subProtocolsCanonicalJson()
+        val handshakeMode = "hybrid-pq-x25519-mlkem768-ed25519-mldsa65"
+        val identitySource = "android-in-app-daemon"
+        val ts = DnisCrypto.domainHash(
+            "ElysiumX2/DNIS/ContainerRegistrationToken/v1",
+            canonicalAddress,
+            containerInstanceId(),
+            subJson,
+            handshakeMode,
+            identitySource,
+            edPubPem,
+            mlDsaPubHex,
+            DnisGenesis.GENESIS_ANCHOR_HEX,
+            now.toString(),
+            expiresAt.toString(),
+            pingNonce,
+        )
+        return JSONObject()
+            .put("schema", "elysiumx2-dnis-registration-token/2")
+            .put("canonicalAddress", canonicalAddress)
+            .put("containerInstanceId", containerInstanceId())
+            .put("subProtocols", JSONObject().put("site", true).put("irc", services.containsKey("irc")).put("gopher", true))
+            .put("handshakeMode", handshakeMode)
+            .put("identitySource", identitySource)
+            .put("daemonClassicalPublicKeyPem", edPubPem)
+            .put("daemonPqcPublicKeyHex", mlDsaPubHex)
+            .put("genesisAnchorHex", DnisGenesis.GENESIS_ANCHOR_HEX)
+            .put("issuedAt", now)
+            .put("expiresAt", expiresAt)
+            .put("pingNonce", pingNonce)
+            .put("signature", signHybridMlDsa65(ts))
+    }
+
     fun buildSignedLeaseRecord(): JSONObject {
         return GarlicPeerTransport.buildSignedLeaseRecord(
             distributedId = canonicalAddress,
@@ -1367,7 +1422,7 @@ object InAppDnisDaemon {
                     writeJson(out, 400, JSONObject().put("ok", false).put("error", "Ping nonce required"))
                     return
                 }
-                writeJson(out, 200, JSONObject().put("ok", true).put("nonce", nonce).put("record", buildSignedLeaseRecord()).put("advertisedEndpoint", advertisedPeerEndpoint()))
+                writeJson(out, 200, JSONObject().put("ok", true).put("nonce", nonce).put("record", buildSignedLeaseRecord()).put("registrationToken", issueRegistrationToken(nonce)).put("advertisedEndpoint", advertisedPeerEndpoint()))
             }
             "/dnis-peer/garlic" -> {
                 if (req.method != "POST") {

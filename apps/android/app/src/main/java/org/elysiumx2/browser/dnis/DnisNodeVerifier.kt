@@ -165,7 +165,7 @@ object DnisNodeVerifier {
             val certVer = if (localCert != null) {
                 DnisZkTls.verifyHighLevelZkTlsCert(localCert, canonical, localRollup)
             } else null
-            val roleMatch = localCert != null && (localCert.roleRecordDigestHex.isNullOrBlank() || localCert.roleRecordDigestHex.equals(roleVal.recordDigestHex, ignoreCase = true))
+            val roleMatch = localCert != null && !localCert.roleRecordDigestHex.isNullOrBlank() && localCert.roleRecordDigestHex.equals(roleVal.recordDigestHex, ignoreCase = true)
             val padOk = certVer != null && certVer.lockState == "green" && roleMatch
             if (certVer != null && (certVer.lockState == "red" || !roleMatch)) hardFail = true
             padlockStep = step(
@@ -217,8 +217,15 @@ object DnisNodeVerifier {
                     body = ByteArray(0),
                     service = "site",
                 )
+                var embeddedRemoteRole: JSONObject? = null
                 val fetchedCert = if (certFetch.verified && certFetch.statusCode in 200..299) {
-                    runCatching { DnisZkTls.fromJson(JSONObject(String(certFetch.body, Charsets.UTF_8))) }.getOrNull()
+                    runCatching {
+                        // CONTRACT-v2 §4.3 (V13): accept container envelope { ok, certificate, roleRecord }, { ok, cert }, or bare cert.
+                        val raw = JSONObject(String(certFetch.body, Charsets.UTF_8))
+                        val certJson = raw.optJSONObject("certificate") ?: raw.optJSONObject("cert") ?: raw
+                        embeddedRemoteRole = raw.optJSONObject("roleRecord")
+                        DnisZkTls.fromJson(certJson)
+                    }.getOrNull()
                 } else null
 
                 if (fetchedCert != null) {
@@ -227,25 +234,31 @@ object DnisNodeVerifier {
                     if (!fetchedCert.containerMode.isNullOrBlank()) modeOut = fetchedCert.containerMode
                     if (!fetchedCert.visibility.isNullOrBlank()) visOut = fetchedCert.visibility
                     DnisRuntime.rememberRemoteCert(canonical, fetchedCert)
-                    // V5: fetch and cryptographically verify the remote node's signed container-role record
-                    val roleFetch = GarlicPeerTransport.fetchRemoteGarlic(
-                        targetAddress = canonical,
-                        method = "GET",
-                        pathWithQuery = "/.well-known/elysium-container-role.json",
-                        headers = mapOf("accept" to "application/json"),
-                        body = ByteArray(0),
-                        service = "site",
-                    )
-                    val remoteRoleRec = if (roleFetch.verified && roleFetch.statusCode in 200..299) {
-                        runCatching { JSONObject(String(roleFetch.body, Charsets.UTF_8)) }.getOrNull()
-                    } else null
+                    // V5 + V13: fetch and cryptographically verify the remote node's signed container-role record
+                    var fetchedRoleRec: JSONObject? = null
+                    for (rolePath in listOf("/.well-known/elysium-role.json", "/.well-known/elysium-container-role.json")) {
+                        val roleFetch = GarlicPeerTransport.fetchRemoteGarlic(
+                            targetAddress = canonical,
+                            method = "GET",
+                            pathWithQuery = rolePath,
+                            headers = mapOf("accept" to "application/json"),
+                            body = ByteArray(0),
+                            service = "site",
+                        )
+                        if (roleFetch.verified && roleFetch.statusCode in 200..299) {
+                            val parsed = runCatching { JSONObject(String(roleFetch.body, Charsets.UTF_8)) }.getOrNull()
+                            fetchedRoleRec = parsed?.optJSONObject("roleRecord") ?: parsed?.optJSONObject("record") ?: parsed
+                            if (fetchedRoleRec != null) break
+                        }
+                    }
+                    val remoteRoleRec = fetchedRoleRec ?: embeddedRemoteRole
                     val roleCheck = if (remoteRoleRec != null) {
                         ContainerRole.verifyRecord(remoteRoleRec, canonical, peer.classicalPubPem, peer.pqcPubHex)
                     } else null
                     val digestMatchesCert = roleCheck != null && roleCheck.valid &&
                         !fetchedCert.roleRecordDigestHex.isNullOrBlank() &&
                         fetchedCert.roleRecordDigestHex.equals(roleCheck.recordDigestHex, ignoreCase = true)
-                    val roleOk = roleCheck != null && roleCheck.valid && (fetchedCert.roleRecordDigestHex.isNullOrBlank() || digestMatchesCert)
+                    val roleOk = roleCheck != null && roleCheck.valid && digestMatchesCert
                     if (roleCheck != null && !roleCheck.valid) hardFail = true
                     if (roleCheck != null && roleCheck.valid && !fetchedCert.roleRecordDigestHex.isNullOrBlank() && !digestMatchesCert) hardFail = true
                     if (roleCheck != null && roleCheck.valid) {

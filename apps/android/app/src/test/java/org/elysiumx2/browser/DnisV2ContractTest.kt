@@ -484,4 +484,57 @@ class DnisV2ContractTest {
             root.deleteRecursively()
         }
     }
+
+    // ------------------------------------------------------------------
+    // 15. Forged Tombstone Rejection (CRYPTO-ROLE) & /dnis-peer/ping Token (INTEROP-2)
+    // ------------------------------------------------------------------
+    @Test
+    fun forgedSelfSignedTombstoneRejectedAndPeerPingIncludesRegistrationToken() {
+        val root = Files.createTempDirectory("dnis-tomb-attack-").toFile()
+        try {
+            val cDir = ContainerPersistence.containerDirFor(root, "victim")
+            assertTrue(InAppDnisDaemon.start(cDir, gatewayPort = 0, peerPort = 0, ircPort = 0))
+            val victimAddr = InAppDnisDaemon.canonicalAddress
+            val victimLabel = victimAddr.substringBefore(".")
+
+            // 1. Forged tombstone signed by a valid keypair whose nodeId does NOT match victimAddr
+            val fakeTarget = victimLabel + ".KUz9JL2g3AFo1F"
+            val forged = ContainerPersistence.issueTombstone(
+                label = victimLabel,
+                nodeAddress = fakeTarget,
+                role = "linux-kernel",
+                mode = "web-server",
+                visibility = "public",
+                finalRoleDigestHex = "a".repeat(64),
+                issuerClassicalPublicKeyPem = InAppDnisDaemon.edPubPem,
+                issuerPqcPublicKeyHex = InAppDnisDaemon.mlDsaPubHex,
+                signHybrid = { ts -> InAppDnisDaemon.signHybridMlDsa65(ts) },
+            )
+            assertFalse("Self-signed tombstone with mismatched nodeAddress binding must fail", ContainerPersistence.verifyTombstone(forged))
+
+            // Write forged tombstone to disk and confirm cleanTombstonedLeftoversBeforeInstall refuses to delete cDir
+            ContainerPersistence.tombstoneFileFor(root, victimLabel).writeText(forged.toString(2), Charsets.UTF_8)
+            assertFalse(ContainerPersistence.cleanTombstonedLeftoversBeforeInstall(root, victimLabel))
+            assertTrue("Container dir must NOT be deleted by forged tombstone", cDir.exists())
+
+            // 2. /dnis-peer/ping returns signed elysiumx2-dnis-registration-token/2 matching pingNonce
+            val nonce = "0123456789abcdef0123456789abcdef"
+            val conn = java.net.URL("http://127.0.0.1:" + InAppDnisDaemon.boundPeerPort + "/dnis-peer/ping").openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.outputStream.use { it.write("""{"address":"$victimAddr","nonce":"$nonce","epoch":1}""".toByteArray(Charsets.UTF_8)) }
+            assertEquals(200, conn.responseCode)
+            val pingResp = JSONObject(conn.inputStream.bufferedReader().readText())
+            assertEquals(nonce, pingResp.getString("nonce"))
+            val regTok = pingResp.getJSONObject("registrationToken")
+            assertEquals("elysiumx2-dnis-registration-token/2", regTok.getString("schema"))
+            assertEquals(nonce, regTok.getString("pingNonce"))
+            assertEquals(victimAddr, regTok.getString("canonicalAddress"))
+            assertNotNull(regTok.optJSONObject("signature"))
+        } finally {
+            InAppDnisDaemon.stop()
+            root.deleteRecursively()
+        }
+    }
 }

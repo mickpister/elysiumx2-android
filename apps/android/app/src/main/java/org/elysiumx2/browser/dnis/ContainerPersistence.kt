@@ -193,12 +193,24 @@ object ContainerPersistence {
         return t
     }
 
-    fun verifyTombstone(t: JSONObject?): Boolean {
+    fun verifyTombstone(
+        t: JSONObject?,
+        expectedClassicalPubPem: String? = null,
+        expectedPqcPubHex: String? = null,
+    ): Boolean {
         if (t == null) return false
         return try {
             if (t.optString("schema") != TOMBSTONE_SCHEMA) return false
-            val pubPem = t.optString("issuerClassicalPublicKeyPem", "")
+            val nodeAddress = t.optString("nodeAddress", "")
+            if (DnisAddress.parse(nodeAddress) == null) return false
+            val pubPem = ContainerRole.normalizePem(t.optString("issuerClassicalPublicKeyPem", ""))
             val pqcHex = t.optString("issuerPqcPublicKeyHex", "").lowercase()
+            if (pubPem.isBlank() || pqcHex.isBlank()) return false
+            // Cryptographically bind issuer keys to nodeAddress (prevents self-signed attacker tombstone forgery)
+            if (!GarlicPeerTransport.verifySiteIdentityBinding(nodeAddress, pubPem, pqcHex)) return false
+            // If pinned issuer keys exist (from role record or persisted node identity), require exact equality
+            if (!expectedClassicalPubPem.isNullOrBlank() && pubPem != ContainerRole.normalizePem(expectedClassicalPubPem)) return false
+            if (!expectedPqcPubHex.isNullOrBlank() && pqcHex != expectedPqcPubHex.lowercase()) return false
             val sig = t.optJSONObject("signature") ?: return false
             val ts = tombstoneTranscript(t)
             if (!InAppDnisDaemon.verifyExternalHybridMlDsa65(ts, sig, pubPem, pqcHex)) return false
@@ -209,24 +221,55 @@ object ContainerPersistence {
         }
     }
 
-    fun hasVerifiedTombstone(rootDir: File, label: String): Boolean {
+    private fun readPinnedIssuerKeysForContainer(cDir: File): Pair<String?, String?> {
+        val roleFile = File(cDir, "container-role.json")
+        if (roleFile.exists()) {
+            val rj = runCatching { JSONObject(roleFile.readText(Charsets.UTF_8)) }.getOrNull()
+            val ed = rj?.optString("issuerClassicalPublicKeyPem", "")?.takeIf { it.isNotBlank() }
+            val ml = rj?.optString("issuerPqcPublicKeyHex", "")?.takeIf { it.isNotBlank() }
+            if (ed != null && ml != null) return ed to ml
+        }
+        val idFile = File(cDir, "node-identity.json")
+        if (idFile.exists()) {
+            val ij = runCatching { JSONObject(idFile.readText(Charsets.UTF_8)) }.getOrNull()
+            val ed = ij?.optString("ed25519PublicKeyPem", "")?.takeIf { it.isNotBlank() }
+            val ml = ij?.optString("mlDsa65PublicKeyHex", "")?.takeIf { it.isNotBlank() }
+            if (ed != null && ml != null) return ed to ml
+        }
+        return null to null
+    }
+
+    fun hasVerifiedTombstone(
+        rootDir: File,
+        label: String,
+        expectedClassicalPubPem: String? = null,
+        expectedPqcPubHex: String? = null,
+    ): Boolean {
         val f = tombstoneFileFor(rootDir, label)
         if (!f.exists()) return false
         val j = runCatching { JSONObject(f.readText(Charsets.UTF_8)) }.getOrNull() ?: return false
-        return verifyTombstone(j)
+        val cDir = File(containersDir(rootDir), label.lowercase())
+        val (diskEd, diskMl) = if (expectedClassicalPubPem == null && expectedPqcPubHex == null && cDir.exists()) {
+            readPinnedIssuerKeysForContainer(cDir)
+        } else {
+            expectedClassicalPubPem to expectedPqcPubHex
+        }
+        return verifyTombstone(j, diskEd, diskMl)
     }
 
     /**
      * Clean leftover files when reinstalling a previously deleted (tombstoned) container.
-     * Returns true if a verified tombstone was found and cleaned up; false if no tombstone existed.
+     * Pins tombstone issuer keys to any surviving role record / node identity on disk AND to nodeAddress.
+     * Returns true if a verified tombstone was found and cleaned up; false if no valid tombstone existed.
      */
     @Synchronized
     fun cleanTombstonedLeftoversBeforeInstall(rootDir: File, label: String): Boolean {
         val tf = tombstoneFileFor(rootDir, label)
         if (!tf.exists()) return false
         val j = runCatching { JSONObject(tf.readText(Charsets.UTF_8)) }.getOrNull()
-        if (!verifyTombstone(j)) return false
         val cDir = File(containersDir(rootDir), label.lowercase())
+        val (pinnedEd, pinnedMl) = if (cDir.exists()) readPinnedIssuerKeysForContainer(cDir) else (null to null)
+        if (!verifyTombstone(j, pinnedEd, pinnedMl)) return false
         if (cDir.exists()) cDir.deleteRecursively()
         tf.delete()
         return true
