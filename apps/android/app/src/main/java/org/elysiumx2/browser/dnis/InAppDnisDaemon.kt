@@ -82,6 +82,8 @@ object InAppDnisDaemon {
         private set
     @Volatile var zkLivenessProofHash: String = ""
         private set
+    @Volatile var lastZkLivenessProof: JSONObject? = null
+        private set
     @Volatile var zkDiscoverable: Boolean = false
         private set
     private val discoverabilityIssuedAt = AtomicLong(0L)
@@ -186,7 +188,7 @@ object InAppDnisDaemon {
         val label = DnisRuntime.onboarding?.distributedId?.substringBefore(".")?.takeIf { it.isNotBlank() } ?: "mobile"
         canonicalAddress = label + "." + nodeId
         ircHostAddress = IrcWizard.sanitizeLabel(DnisRuntime.ircLabel) + "." + ircId
-        ircNetworkId = "elysium-irc://" + ircHostAddress
+        ircNetworkId = ircHostAddress
         registrationTokenFingerprint = DnisCrypto.hex(DnisCrypto.domainHash("ElysiumX2/RegToken/v1", canonicalAddress, mlDsaPubHex)).take(32)
         GarlicPeerTransport.initLocalHop(nodeId)
         val idFile = File(storageDir, "node-address.json")
@@ -230,16 +232,54 @@ object InAppDnisDaemon {
         return approved
     }
 
-    fun renewZkLiveness() {
-        val epoch = System.currentTimeMillis() / (5 * 60 * 1000L)
-        zkLivenessEpoch = epoch
-        val proofBytes = DnisCrypto.domainHash(
-            "ElysiumX2/ZkLiveness/v1",
-            canonicalAddress,
-            DnisGenesis.canonical.genesisAnchorHex,
-            epoch.toString(),
+    fun renewZkLiveness(): JSONObject {
+        val priv = edPriv ?: error("Ed25519 key not initialized")
+        val proof = GarlicPeerTransport.createZkLivenessProof(
+            edPubPem = edPubPem,
+            edPriv = priv,
+            pqcPublicKeyHex = mlDsaPubHex,
+            canonicalAddress = canonicalAddress,
         )
-        zkLivenessProofHash = DnisCrypto.hex(proofBytes)
+        lastZkLivenessProof = proof
+        zkLivenessEpoch = proof.optLong("epoch", System.currentTimeMillis() / (5 * 60 * 1000L))
+        zkLivenessProofHash = proof.optString("commitmentHex", "")
+        return proof
+    }
+
+    data class RegistrationStatus(
+        val registered: Boolean,
+        val zkLivenessVerified: Boolean,
+        val subProtocols: JSONObject,
+    )
+
+    fun verifyRegistration(): RegistrationStatus {
+        val proof = lastZkLivenessProof ?: renewZkLiveness()
+        val zkOk = GarlicPeerTransport.verifyZkLivenessProof(
+            proof = proof,
+            edPubPem = edPubPem,
+            pqcPublicKeyHex = mlDsaPubHex,
+            canonicalAddress = canonicalAddress,
+        )
+        val card = buildSignedPeerCard()
+        val cardBody = card.optJSONObject("card")
+        val cardSig = card.optJSONObject("signature")
+        val sigOk = cardBody != null && cardSig != null && verifyExternalHybridMlDsa65(
+            DnisCrypto.utf8(cardBody.toString()),
+            cardSig,
+            edPubPem,
+            mlDsaPubHex,
+        )
+        val bindingOk = GarlicPeerTransport.verifySiteIdentityBinding(canonicalAddress, edPubPem, mlDsaPubHex)
+        val kemOk = (GarlicPeerTransport.localHop?.mlKemPubSpkiHex?.length ?: 0) == 1206 * 2
+        val subProtocols = JSONObject()
+            .put("site", true)
+            .put("irc", services.containsKey("irc"))
+            .put("gopher", services.containsKey("gopher"))
+        return RegistrationStatus(
+            registered = running.get() && sigOk && bindingOk && kemOk,
+            zkLivenessVerified = zkOk,
+            subProtocols = subProtocols,
+        )
     }
 
     /** Real FIPS 204 ML-DSA-65 + Ed25519 hybrid signature matching elysiumx2-dnis-container d135eec. */
@@ -438,11 +478,33 @@ object InAppDnisDaemon {
         return JSONObject().put("card", payload).put("classicalPublicKeyPem", edPubPem).put("signature", sig)
     }
 
-    private fun ipTableJson(): JSONObject {
-        val entries = JSONArray()
+    private fun ipTableArray(): JSONArray {
+        val arr = JSONArray()
+        val now = System.currentTimeMillis()
+        val localHopId = GarlicPeerTransport.localHop?.hopId ?: "hop-local"
+        val peerEp = advertisedPeerEndpoint()
         for ((addr, ip) in ipReplacementTable) {
-            entries.put(JSONObject().put("nodeAddress", addr).put("syntheticIpv4", ip))
+            val isIrc = addr.equals(ircHostAddress, ignoreCase = true)
+            val svc = if (isIrc) "irc" else "site"
+            val route = if (isIrc) "/dnis-irc/$addr/" else "/dnis/$addr/"
+            arr.put(
+                JSONObject()
+                    .put("canonicalAddress", addr)
+                    .put("service", svc)
+                    .put("syntheticIp", ip)
+                    .put("localRoute", route)
+                    .put("garlicHops", JSONArray(listOf(localHopId)))
+                    .put("zkOnline", true)
+                    .put("lastVerifiedEpoch", zkLivenessEpoch)
+                    .put("expiresAt", now + 10 * 60 * 1000L)
+                    .put("endpoint", peerEp),
+            )
         }
+        return arr
+    }
+
+    private fun ipTableJson(): JSONObject {
+        val entries = ipTableArray()
         return JSONObject().put("ok", true).put("count", entries.length()).put("entries", entries)
     }
 
@@ -458,6 +520,8 @@ object InAppDnisDaemon {
 
         when {
             req.pathname == "/health" && (req.method == "GET" || headOnly) -> {
+                val reg = verifyRegistration()
+                val allPeers = (GarlicPeerTransport.knownPeersByAddress.keys + verifiedPeers.keys).distinct()
                 val payload = JSONObject()
                     .put("ok", true)
                     .put("service", "dnis-container")
@@ -466,18 +530,20 @@ object InAppDnisDaemon {
                     .put("canonicalAddress", canonicalAddress)
                     .put("gatewayPort", boundGatewayPort)
                     .put("peerPort", boundPeerPort)
-                    .put("registered", true)
+                    .put("registered", reg.registered)
                     .put("handshakeMode", "ml-kem-768+x25519+ml-dsa-65")
                     .put("registrationTokenFingerprint", registrationTokenFingerprint)
-                    .put("subProtocols", JSONArray(listOf("site", "irc", "gopher")))
+                    .put("subProtocols", reg.subProtocols)
                     .put("zkDiscoverable", zkDiscoverable)
-                    .put("zkLivenessVerified", true)
+                    .put("zkLivenessVerified", reg.zkLivenessVerified)
                     .put("zkLivenessEpoch", zkLivenessEpoch)
                     .put("zkLivenessProofHash", zkLivenessProofHash)
+                    .put("zkLivenessProof", lastZkLivenessProof)
                     .put("identitySource", "in-app-android")
-                    .put("knownPeers", JSONArray(verifiedPeers.keys.toList()))
+                    .put("knownPeers", JSONArray(allPeers))
+                    .put("hostedSites", JSONArray(listOf(canonicalAddress)))
                     .put("peerCard", buildSignedPeerCard())
-                    .put("ipReplacementTable", ipTableJson())
+                    .put("ipReplacementTable", ipTableArray())
                 writeJson(out, 200, payload, headOnly = headOnly)
             }
             req.pathname == "/api/discoverability" && req.method == "GET" -> {
@@ -493,23 +559,27 @@ object InAppDnisDaemon {
                 writeJson(out, 200, JSONObject().put("ok", true).put("zkDiscoverable", saved).put("issuedAt", discoverabilityIssuedAt.get()))
             }
             req.pathname == "/api/verify-registration" -> {
+                val reg = verifyRegistration()
                 writeJson(
                     out,
                     200,
                     JSONObject()
                         .put("ok", true)
-                        .put("registered", true)
+                        .put("registered", reg.registered)
                         .put("canonicalAddress", canonicalAddress)
                         .put("registrationTokenFingerprint", registrationTokenFingerprint)
                         .put("handshakeMode", "ml-kem-768+x25519+ml-dsa-65")
+                        .put("subProtocols", reg.subProtocols)
                         .put("zkDiscoverable", zkDiscoverable)
-                        .put("zkLivenessVerified", true)
+                        .put("zkLivenessVerified", reg.zkLivenessVerified)
                         .put("zkLivenessEpoch", zkLivenessEpoch)
+                        .put("zkLivenessProof", lastZkLivenessProof)
                         .put("genesisVerified", DnisGenesis.verifyCanonicalConstants()),
                     headOnly = headOnly,
                 )
             }
             req.pathname == "/api/gossip-ping" -> {
+                val reg = verifyRegistration()
                 writeJson(
                     out,
                     200,
@@ -517,10 +587,11 @@ object InAppDnisDaemon {
                         .put("ok", true)
                         .put("canonicalAddress", canonicalAddress)
                         .put("zkDiscoverable", zkDiscoverable)
-                        .put("zkLivenessVerified", true)
+                        .put("zkLivenessVerified", reg.zkLivenessVerified)
                         .put("zkLivenessEpoch", zkLivenessEpoch)
                         .put("zkLivenessProofHash", zkLivenessProofHash)
-                        .put("onlinePeers", 0)
+                        .put("zkLivenessProof", lastZkLivenessProof)
+                        .put("onlinePeers", GarlicPeerTransport.knownPeersByAddress.keys.size)
                         .put("peerCard", buildSignedPeerCard()),
                 )
             }
@@ -868,10 +939,10 @@ object InAppDnisDaemon {
                         .put("ok", true)
                         .put("service", "dnis-irc")
                         .put("version", VERSION)
-                        .put("ircNetworkId", ircNetworkId)
-                        .put("hostAddress", ircHostAddress)
+                        .put("ircNetworkId", ircHostAddress)
+                        .put("hostAddress", "elysium-irc://" + ircHostAddress)
                         .put("sessionHash", ircSessionHash)
-                        .put("registeredWithRouter", ircRegisteredWithRouter)
+                        .put("registeredWithRouter", running.get() && ircRegisteredWithRouter && services.containsKey("irc"))
                         .put("volatileFilesCount", ircFiles.size)
                         .put("volatileFilesBytes", totalFileBytes),
                     headOnly = headOnly,
