@@ -118,6 +118,119 @@ object ContainerRole {
         )
     }
 
+    /** Separate, persisted IRC root key. Never reuse the node's signing key for IRC cross-signatures. */
+    class IrcRootKey(
+        val privateKey: PrivateKey,
+        val publicPem: String,
+        val publicHex: String,
+        val nodeAddress: String,
+        val ircHostAddress: String,
+    )
+
+    fun ircRootFile(storageDir: File): File = File(storageDir, "keys/irc-root-keypair.json")
+
+    fun loadIrcRoot(storageDir: File, nodeAddress: String? = null): IrcRootKey? {
+        return runCatching {
+            val f = ircRootFile(storageDir)
+            if (!f.isFile) return null
+            val j = NodeIdentityKeystore.loadIdentityJson(f) ?: return null
+            val pub = normalizePem(j.getString("classicalPublicKeyPem"))
+            val priv = DnisCrypto.ed25519PrivateFromPem(
+                DnisCrypto.pem("PRIVATE KEY", java.util.Base64.getDecoder().decode(j.getString("classicalPrivateKeyPkcs8Base64"))),
+            )
+            val node = j.getString("nodeAddress")
+            val host = j.getString("ircHostAddress")
+            if (nodeAddress != null && node != nodeAddress) return null
+            if (DnisAddress.parse(host)?.canonical != host) return null
+            val publicKey = DnisCrypto.ed25519PublicFromPem(pub)
+            val probe = DnisCrypto.domainHash("ElysiumX2/DNIS/IrcRootKeyCheck/v1", node, host)
+            if (!DnisCrypto.ed25519Verify(probe, DnisCrypto.ed25519Sign(probe, priv), publicKey)) return null
+            val encoded = publicKey.encoded
+            IrcRootKey(priv, pub, DnisCrypto.hex(encoded.copyOfRange(encoded.size - 32, encoded.size)), node, host)
+        }.getOrNull()
+    }
+
+    fun getOrCreateIrcRoot(
+        storageDir: File,
+        nodeAddress: String,
+        ircHostAddress: String,
+        nodePublicPem: String,
+        allowCreate: Boolean,
+    ): IrcRootKey {
+        val f = ircRootFile(storageDir)
+        if (f.exists()) {
+            val existing = loadIrcRoot(storageDir, nodeAddress)
+                ?: throw IllegalStateException("Persisted IRC root key is unreadable or belongs to another container")
+            require(normalizePem(existing.publicPem) != normalizePem(nodePublicPem)) { "IRC root key must differ from node key" }
+            return existing
+        }
+        check(allowCreate) { "Pinned IRC root key is missing" }
+        val host = DnisAddress.parse(ircHostAddress)?.canonical
+            ?: throw IllegalArgumentException("Invalid IRC host address")
+        val (pub, priv) = DnisCrypto.generateEd25519()
+        val pubPem = normalizePem(DnisCrypto.pem("PUBLIC KEY", pub.encoded))
+        require(pubPem != normalizePem(nodePublicPem)) { "IRC root key must differ from node key" }
+        val parent = f.parentFile!!
+        check(parent.isDirectory || parent.mkdirs()) { "Cannot create IRC key directory" }
+        NodeIdentityKeystore.saveIdentityJson(
+            f,
+            JSONObject()
+                .put("schema", "elysiumx2-irc-root/1")
+                .put("classicalPublicKeyPem", pubPem)
+                .put("classicalPrivateKeyPkcs8Base64", java.util.Base64.getEncoder().encodeToString(priv.encoded))
+                .put("nodeAddress", nodeAddress)
+                .put("ircHostAddress", host),
+        )
+        return loadIrcRoot(storageDir, nodeAddress) ?: throw IllegalStateException("Failed to persist IRC root key")
+    }
+
+    fun ircBindingTranscript(record: JSONObject): ByteArray {
+        val cross = record.getJSONObject("ircCrossSignature")
+        return DnisCrypto.domainHash(
+            "ElysiumX2/DNIS/ContainerRoleIrcBinding/v1",
+            record.getString("nodeAddress"),
+            DnisCrypto.hex(signingTranscript(record)),
+            cross.getString("ircHostAddress"),
+            normalizePem(cross.getString("ircRootClassicalPublicKeyPem")),
+        )
+    }
+
+    data class ReformatChallenge(
+        val challengeId: String,
+        val nonceHex: String,
+        val nodeAddress: String,
+        val currentRecordDigestHex: String,
+        val newRole: String,
+        val newMode: String,
+        val newVisibility: String,
+        val issuedAt: Long,
+        val expiresAt: Long,
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("ok", true)
+            .put("challengeId", challengeId)
+            .put("nonceHex", nonceHex)
+            .put("nodeAddress", nodeAddress)
+            .put("currentRecordDigestHex", currentRecordDigestHex)
+            .put("newRole", newRole)
+            .put("newMode", newMode)
+            .put("newVisibility", newVisibility)
+            .put("issuedAt", issuedAt)
+            .put("expiresAt", expiresAt)
+
+        fun transcript(): ByteArray = DnisCrypto.domainHash(
+            "ElysiumX2/DNIS/RoleReformatChallenge/v1",
+            challengeId,
+            nodeAddress,
+            currentRecordDigestHex.lowercase(),
+            nonceHex.lowercase(),
+            newRole,
+            newMode,
+            newVisibility,
+            expiresAt.toString(),
+        )
+    }
+
     /** Issue a new signed ContainerRoleRecord (sequence 1 or sequence+1). */
     fun issueRecord(
         role: String,
@@ -167,15 +280,18 @@ object ContainerRole {
             val host = DnisAddress.parse(ircHostAddress ?: canonical)?.canonical
                 ?: throw IllegalArgumentException("Valid ircHostAddress required for irc-forum role")
             val priv = ircRootEd25519Priv ?: throw IllegalArgumentException("IRC root Ed25519 private key required")
-            val pubPem = normalizePem(ircRootClassicalPublicKeyPem ?: normPem)
+            val pubPem = normalizePem(ircRootClassicalPublicKeyPem ?: throw IllegalArgumentException("IRC root public key required"))
+            require(pubPem != normPem) { "IRC cross-signature must use a separate IRC root key, not the node key" }
             val crossTs = ircCrossTranscript(DnisCrypto.hex(ts), host, pubPem)
             val edSig = DnisCrypto.ed25519Sign(crossTs, priv)
+            require(DnisCrypto.ed25519Verify(crossTs, edSig, DnisCrypto.ed25519PublicFromPem(pubPem))) { "IRC root private key does not match its public key" }
             val crossObj = JSONObject()
                 .put("ircHostAddress", host)
                 .put("ircRootEd25519PublicKeyHex", (ircRootEd25519PublicKeyHex ?: "").lowercase())
                 .put("ircRootClassicalPublicKeyPem", pubPem)
                 .put("ed25519SignatureBase64", DnisCrypto.b64(edSig))
             record.put("ircCrossSignature", crossObj)
+            record.put("ircRootBindingSignature", signHybrid(ircBindingTranscript(record)))
         }
 
         record.put("recordDigestHex", computeRecordDigestHex(record))
@@ -188,6 +304,8 @@ object ContainerRole {
         expectedNodeAddress: String? = null,
         expectedIssuerClassicalPubPem: String? = null,
         expectedIssuerPqcPubHex: String? = null,
+        expectedIrcRootClassicalPubPem: String? = null,
+        expectedIrcHostAddress: String? = null,
     ): ValidationResult {
         if (record == null) return ValidationResult(false, "Missing container-role.json")
         return try {
@@ -245,6 +363,25 @@ object ContainerRole {
                 if (ircPubPem.isBlank() || edSigB64.isBlank()) {
                     return ValidationResult(false, "Incomplete ircCrossSignature")
                 }
+                if (expectedIrcRootClassicalPubPem.isNullOrBlank()) {
+                    return ValidationResult(false, "Pinned IRC root key is missing")
+                }
+                if (normalizePem(ircPubPem) != normalizePem(expectedIrcRootClassicalPubPem)) {
+                    return ValidationResult(false, "IRC cross-signature key does not match pinned IRC root key")
+                }
+                if (normalizePem(ircPubPem) == normalizePem(pubPem)) {
+                    return ValidationResult(false, "IRC cross-signature must not use the node key")
+                }
+                if (expectedIrcHostAddress.isNullOrBlank() || ircHost != expectedIrcHostAddress) {
+                    return ValidationResult(false, "IRC cross-signature host does not match the container's IRC host")
+                }
+                val ircHex = cross.optString("ircRootEd25519PublicKeyHex", "").lowercase()
+                if (Regex("^[0-9a-f]{64}$").matches(ircHex)) {
+                    val enc = DnisCrypto.ed25519PublicFromPem(ircPubPem).encoded
+                    if (DnisCrypto.hex(enc.copyOfRange(enc.size - 32, enc.size)) != ircHex) {
+                        return ValidationResult(false, "IRC root public key encodings disagree")
+                    }
+                }
                 val crossTs = ircCrossTranscript(DnisCrypto.hex(ts), ircHost, ircPubPem)
                 val edOk = DnisCrypto.ed25519Verify(crossTs, DnisCrypto.unb64(edSigB64), DnisCrypto.ed25519PublicFromPem(ircPubPem))
                 if (!edOk) return ValidationResult(false, "IRC root Ed25519 cross-signature verification failed")
@@ -280,6 +417,8 @@ object ContainerRole {
         expectedNodeAddress: String? = null,
         expectedIssuerClassicalPubPem: String? = null,
         expectedIssuerPqcPubHex: String? = null,
+        expectedIrcRootClassicalPubPem: String? = null,
+        expectedIrcHostAddress: String? = null,
     ): ValidationResult {
         if (chain == null || chain.length() == 0) return ValidationResult(false, "Empty container-role-chain.json")
         if (active == null) return ValidationResult(false, "Missing active container-role.json")
@@ -289,7 +428,7 @@ object ContainerRole {
         var lastResult = ValidationResult(false, "Unverified")
         for (i in 0 until chain.length()) {
             val entry = chain.optJSONObject(i) ?: return ValidationResult(false, "Non-object entry at chain[$i]")
-            val res = verifyRecord(entry, expectedNodeAddress, expectedIssuerClassicalPubPem, expectedIssuerPqcPubHex)
+            val res = verifyRecord(entry, expectedNodeAddress, expectedIssuerClassicalPubPem, expectedIssuerPqcPubHex, expectedIrcRootClassicalPubPem, expectedIrcHostAddress)
             if (!res.valid) return ValidationResult(false, "Chain[$i] invalid: " + res.reason)
             val expectedSeq = i + 1
             if (res.sequence != expectedSeq) {
@@ -309,7 +448,7 @@ object ContainerRole {
             prevIssuedAt = issuedAt
             lastResult = res
         }
-        val activeRes = verifyRecord(active, expectedNodeAddress, expectedIssuerClassicalPubPem, expectedIssuerPqcPubHex)
+        val activeRes = verifyRecord(active, expectedNodeAddress, expectedIssuerClassicalPubPem, expectedIssuerPqcPubHex, expectedIrcRootClassicalPubPem, expectedIrcHostAddress)
         if (!activeRes.valid) return activeRes
         if (activeRes.recordDigestHex != lastResult.recordDigestHex || activeRes.sequence != lastResult.sequence) {
             return ValidationResult(false, "Active container-role.json does not match chain head (rollback rejected)")

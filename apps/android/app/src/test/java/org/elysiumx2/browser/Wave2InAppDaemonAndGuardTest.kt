@@ -24,7 +24,11 @@ class Wave2InAppDaemonAndGuardTest {
 
     @Before
     fun setUp() {
+        InAppDnisDaemon.stop()
         DnisRuntime.reset()
+        DnisRuntime.selectedContainerRole = "linux-kernel"
+        DnisRuntime.selectedContainerMode = "web-server"
+        DnisRuntime.selectedVisibility = "public"
         DnisGateway.clearStatuses()
         DnisGateway.transport = null
         DnisGateway.routerBaseOverride = null

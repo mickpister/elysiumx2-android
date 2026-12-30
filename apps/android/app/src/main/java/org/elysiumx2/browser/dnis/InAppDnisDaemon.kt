@@ -141,7 +141,12 @@ object InAppDnisDaemon {
     ): Boolean {
         if (running.get()) return true
         dataDir = storageDir.apply { mkdirs() }
-        initIdentity(storageDir)
+        try {
+            initIdentity(storageDir)
+        } catch (_: Exception) {
+            stop()
+            return false
+        }
         DnisGopherAndPrivate.ensureSiteDir(storageDir, canonicalAddress)
         initContainerRole(storageDir)
         mintLocalZkTlsCert()
@@ -202,6 +207,8 @@ object InAppDnisDaemon {
 
     @Synchronized
     fun stop() {
+        reformatChallenges.clear()
+        DnisGopherAndPrivate.clearPrivateState()
         running.set(false)
         scheduler?.shutdownNow()
         scheduler = null
@@ -236,7 +243,7 @@ object InAppDnisDaemon {
         var loaded = false
         if (idStore.exists()) {
             runCatching {
-                val j = JSONObject(idStore.readText(Charsets.UTF_8))
+                val j = NodeIdentityKeystore.loadIdentityJson(idStore) ?: throw IllegalStateException("Keystore identity unavailable")
                 val savedEdPubPem = j.getString("ed25519PublicKeyPem")
                 val savedEdPrivPkcs8 = Base64.getDecoder().decode(j.getString("ed25519PrivateKeyPkcs8Base64"))
                 val savedMlPubHex = j.getString("mlDsa65PublicKeyHex").lowercase()
@@ -262,6 +269,7 @@ object InAppDnisDaemon {
             }
         }
         if (!loaded) {
+            check(!idStore.exists()) { "Persisted node identity could not be loaded; refusing to overwrite it" }
             val (edPub, edPrv) = DnisCrypto.generateEd25519()
             edPubPem = DnisCrypto.pem("PUBLIC KEY", edPub.encoded)
             edPriv = edPrv
@@ -274,21 +282,14 @@ object InAppDnisDaemon {
             mlDsaPriv = kp.private as MLDSAPrivateKeyParameters
             mlDsaPubHex = ML_DSA_65_SPKI_PREFIX_HEX + DnisCrypto.hex(mlDsaPub!!.encoded)
 
-            val tmp = File(storageDir, "node-identity.json.tmp")
-            runCatching {
-                tmp.writeText(
-                    JSONObject()
-                        .put("schema", "elysiumx2-node-identity/1")
-                        .put("ed25519PublicKeyPem", edPubPem)
-                        .put("ed25519PrivateKeyPkcs8Base64", Base64.getEncoder().encodeToString(edPrv.encoded))
-                        .put("mlDsa65PublicKeyHex", mlDsaPubHex)
-                        .put("mlDsa65SeedHex", mlDsaPriv!!.seed?.let { DnisCrypto.hex(it) } ?: "")
-                        .put("mlDsa65PrivateKeyHex", DnisCrypto.hex(mlDsaPriv!!.encoded))
-                        .toString(2),
-                    Charsets.UTF_8,
-                )
-                tmp.renameTo(idStore)
-            }
+            val identityPayload = JSONObject()
+                .put("schema", "elysiumx2-node-identity/1")
+                .put("ed25519PublicKeyPem", edPubPem)
+                .put("ed25519PrivateKeyPkcs8Base64", Base64.getEncoder().encodeToString(edPrv.encoded))
+                .put("mlDsa65PublicKeyHex", mlDsaPubHex)
+                .put("mlDsa65SeedHex", mlDsaPriv!!.seed?.let { DnisCrypto.hex(it) } ?: "")
+                .put("mlDsa65PrivateKeyHex", DnisCrypto.hex(mlDsaPriv!!.encoded))
+            NodeIdentityKeystore.saveIdentityJson(idStore, identityPayload)
         }
 
         val nodeId = GarlicPeerTransport.deriveSiteNodeId(edPubPem, mlDsaPubHex)
@@ -312,6 +313,15 @@ object InAppDnisDaemon {
         }
     }
 
+    private fun verifyLocalRoleChain(chain: JSONArray?, active: JSONObject?, dir: File? = dataDir): ContainerRole.ValidationResult {
+        val irc = dir?.let { ContainerRole.loadIrcRoot(it, canonicalAddress) }
+        return ContainerRole.verifyChain(
+            chain, active, canonicalAddress, edPubPem, mlDsaPubHex,
+            irc?.publicPem ?: "",
+            irc?.ircHostAddress ?: "",
+        )
+    }
+
     private fun initContainerRole(storageDir: File) {
         val roleFile = File(storageDir, "container-role.json")
         val chainFile = File(storageDir, "container-role-chain.json")
@@ -327,7 +337,7 @@ object InAppDnisDaemon {
             val parsedChain = runCatching { JSONArray(chainFile.readText(Charsets.UTF_8)) }.getOrNull()
             activeRoleRecord = parsedRole
             roleChain = parsedChain
-            val res = ContainerRole.verifyChain(parsedChain, parsedRole, canonicalAddress, edPubPem, mlDsaPubHex)
+            val res = verifyLocalRoleChain(parsedChain, parsedRole, storageDir)
             roleVerified = res.valid
             roleRecordDigestHex = if (res.valid) res.recordDigestHex else ""
             if (res.valid) {
@@ -345,6 +355,18 @@ object InAppDnisDaemon {
         val mode = if (ContainerRole.isAllowedCombination(reqRole, reqMode, reqVis)) reqMode else "web-server"
         val vis = if (ContainerRole.isAllowedCombination(reqRole, reqMode, reqVis)) reqVis else "public"
         val cerDigest = DnisCrypto.hex(DnisCrypto.domainHash("ElysiumX2/DNIS/CeremonyDigest/v1", canonicalAddress, edPubPem, mlDsaPubHex))
+        val ircRoot: ContainerRole.IrcRootKey?
+        try {
+            ircRoot = if (role == "irc-forum") {
+                ContainerRole.getOrCreateIrcRoot(storageDir, canonicalAddress, ircHostAddress, edPubPem, allowCreate = true)
+            } else null
+        } catch (_: Exception) {
+            activeRoleRecord = null
+            roleChain = null
+            roleVerified = false
+            roleRecordDigestHex = ""
+            return
+        }
         val rec = ContainerRole.issueRecord(
             role = role,
             mode = mode,
@@ -356,15 +378,15 @@ object InAppDnisDaemon {
             signHybrid = { msg -> signHybridMlDsa65(msg) },
             sequence = 1,
             previousDigest = ContainerRole.ZERO_DIGEST,
-            ircHostAddress = ircHostAddress,
-            ircRootEd25519Priv = edPriv,
-            ircRootClassicalPublicKeyPem = edPubPem,
-            ircRootEd25519PublicKeyHex = DnisCrypto.hex(edPubRaw32),
+            ircHostAddress = ircRoot?.ircHostAddress,
+            ircRootEd25519Priv = ircRoot?.privateKey,
+            ircRootClassicalPublicKeyPem = ircRoot?.publicPem,
+            ircRootEd25519PublicKeyHex = ircRoot?.publicHex,
         )
         val chain = ContainerRole.saveRoleAndChain(storageDir, rec, null)
         activeRoleRecord = rec
         roleChain = chain
-        val v = ContainerRole.verifyChain(chain, rec, canonicalAddress, edPubPem, mlDsaPubHex)
+        val v = verifyLocalRoleChain(chain, rec, storageDir)
         roleVerified = v.valid
         roleRecordDigestHex = if (v.valid) v.recordDigestHex else ""
         containerRole = role
@@ -373,27 +395,95 @@ object InAppDnisDaemon {
     }
 
     fun verifyCurrentRoleChain(): ContainerRole.ValidationResult =
-        ContainerRole.verifyChain(roleChain, activeRoleRecord, canonicalAddress, edPubPem, mlDsaPubHex)
+        verifyLocalRoleChain(roleChain, activeRoleRecord)
 
     fun alreadyAssignedNotice(): String? {
         val v = verifyCurrentRoleChain()
         return if (v.valid) ContainerRole.alreadyAssignedNotice(v.role, v.mode, v.nodeAddress) else null
     }
 
-    /** Root-cert challenge reformat (CONTRACT-v2 §1.4): backup keys + sequence+1. */
+    private val reformatChallenges = java.util.concurrent.ConcurrentHashMap<String, ContainerRole.ReformatChallenge>()
+
+    /** Issue a server-tracked, single-use reformat challenge bound to the current role and requested change. */
     @Synchronized
-    fun reformatContainerRole(newRole: String, newMode: String, newVisibility: String, confirmReformat: Boolean): Pair<Boolean, String> {
+    fun createReformatChallenge(newRole: String, newMode: String, newVisibility: String): ContainerRole.ReformatChallenge {
+        check(running.get()) { "Daemon is not running" }
+        require(ContainerRole.isAllowedCombination(newRole, newMode, newVisibility)) {
+            "Disallowed role/mode/visibility combination: $newRole/$newMode/$newVisibility"
+        }
+        val current = verifyCurrentRoleChain()
+        check(current.valid) { "Current role chain failed verification: " + current.reason }
+        val now = System.currentTimeMillis()
+        reformatChallenges.entries.removeIf { it.value.expiresAt < now }
+        check(reformatChallenges.size < 64) { "Too many pending reformat challenges" }
+        val ch = ContainerRole.ReformatChallenge(
+            challengeId = DnisCrypto.hex(DnisCrypto.randomBytes(16)),
+            nonceHex = DnisCrypto.hex(DnisCrypto.randomBytes(32)),
+            nodeAddress = canonicalAddress,
+            currentRecordDigestHex = current.recordDigestHex,
+            newRole = newRole,
+            newMode = newMode,
+            newVisibility = newVisibility,
+            issuedAt = now,
+            expiresAt = now + 5 * 60_000L,
+        )
+        reformatChallenges[ch.challengeId] = ch
+        return ch
+    }
+
+    @Synchronized
+    fun cancelReformatChallenge(challengeId: String?) {
+        if (challengeId != null) reformatChallenges.remove(challengeId)
+    }
+
+    /** Sign an existing challenge with the local owner's key after explicit confirmation in the browser UI. */
+    @Synchronized
+    fun signReformatChallengeAsOwner(challengeId: String): JSONObject? {
+        val ch = reformatChallenges[challengeId] ?: return null
+        if (!running.get() || System.currentTimeMillis() > ch.expiresAt || ch.nodeAddress != canonicalAddress) return null
+        return signHybridMlDsa65(ch.transcript())
+    }
+
+    /** Root-cert challenge reformat (CONTRACT-v2 §1.4 + Amendment 1): backup keys + sequence+1. */
+    @Synchronized
+    fun reformatContainerRole(
+        newRole: String,
+        newMode: String,
+        newVisibility: String,
+        confirmReformat: Boolean,
+        challengeId: String? = null,
+        challengeSignature: JSONObject? = null,
+    ): Pair<Boolean, String> {
+        if (challengeId.isNullOrBlank()) return false to "A server-issued reformat challenge is required"
+        val ch = reformatChallenges.remove(challengeId)
+            ?: return false to "Unknown, expired, or already-used reformat challenge"
         if (!confirmReformat) return false to "Explicit confirmation required to reformat container role"
         if (!ContainerRole.isAllowedCombination(newRole, newMode, newVisibility)) {
             return false to "Disallowed role/mode/visibility combination: $newRole/$newMode/$newVisibility"
         }
+        val now = System.currentTimeMillis()
+        if (now > ch.expiresAt || now + 60_000L < ch.issuedAt) return false to "Reformat challenge expired"
+        if (!running.get()) return false to "Daemon is not running"
         val dir = dataDir ?: return false to "Daemon storage directory not initialized"
+        if (ch.nodeAddress != canonicalAddress || ch.newRole != newRole || ch.newMode != newMode || ch.newVisibility != newVisibility) {
+            return false to "Reformat challenge does not match the requested container change"
+        }
         val current = verifyCurrentRoleChain()
         if (!current.valid) return false to "Current role chain failed verification: " + current.reason
-        val nonceHex = DnisCrypto.hex(DnisCrypto.randomBytes(32))
-        val challengeTs = ContainerRole.reformatChallengeTranscript(canonicalAddress, current.recordDigestHex, nonceHex, newRole, newMode, newVisibility)
-        val challengeSig = signHybridMlDsa65(challengeTs)
-        if (!verifyHybridMlDsa65(challengeTs, challengeSig)) return false to "Root-cert challenge signature verification failed"
+        if (ch.currentRecordDigestHex != current.recordDigestHex) return false to "Reformat challenge does not match the current role record"
+        if (challengeSignature == null || !verifyExternalHybridMlDsa65(ch.transcript(), challengeSignature, edPubPem, mlDsaPubHex)) {
+            return false to "Root-cert challenge signature verification failed"
+        }
+        val wasIrc = (roleChain?.let { arr ->
+            (0 until arr.length()).any { arr.optJSONObject(it)?.optString("role") == "irc-forum" }
+        } ?: false)
+        val ircRoot = if (newRole == "irc-forum") {
+            try {
+                ContainerRole.getOrCreateIrcRoot(dir, canonicalAddress, ircHostAddress, edPubPem, allowCreate = !wasIrc)
+            } catch (e: Exception) {
+                return false to ("IRC root key unavailable: " + (e.message ?: "error"))
+            }
+        } else null
         // Key export backup before mutating
         val keysDir = File(dir, "keys").apply { mkdirs() }
         File(keysDir, "reformat-backup-seq" + current.sequence + ".json").writeText(
@@ -418,13 +508,13 @@ object InAppDnisDaemon {
             signHybrid = { msg -> signHybridMlDsa65(msg) },
             sequence = current.sequence + 1,
             previousDigest = current.recordDigestHex,
-            ircHostAddress = ircHostAddress,
-            ircRootEd25519Priv = edPriv,
-            ircRootClassicalPublicKeyPem = edPubPem,
-            ircRootEd25519PublicKeyHex = DnisCrypto.hex(edPubRaw32),
+            ircHostAddress = ircRoot?.ircHostAddress,
+            ircRootEd25519Priv = ircRoot?.privateKey,
+            ircRootClassicalPublicKeyPem = ircRoot?.publicPem,
+            ircRootEd25519PublicKeyHex = ircRoot?.publicHex,
         )
         val nextChain = ContainerRole.saveRoleAndChain(dir, nextRec, roleChain)
-        val verified = ContainerRole.verifyChain(nextChain, nextRec, canonicalAddress, edPubPem, mlDsaPubHex)
+        val verified = verifyLocalRoleChain(nextChain, nextRec, dir)
         if (!verified.valid) return false to "New role chain failed verification: " + verified.reason
         activeRoleRecord = nextRec
         roleChain = nextChain
@@ -907,6 +997,41 @@ object InAppDnisDaemon {
                 val res = DnisGopherAndPrivate.aggregatedSearch(sDir, canonicalAddress, q, gopherRelayEnabled, maxPeers, timeoutMs)
                 writeJson(out, 200, res, headOnly = headOnly)
             }
+            req.pathname == "/api/container/reformat-challenge" && req.method == "POST" -> {
+                val j = runCatching { JSONObject(String(req.body, Charsets.UTF_8)) }.getOrNull()
+                if (j == null) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Invalid JSON body"))
+                } else if (j.optString("nodeAddress", "") != canonicalAddress) {
+                    writeJson(out, 404, JSONObject().put("ok", false).put("error", "Target container not hosted locally").put("scope", "target-only"))
+                } else {
+                    try {
+                        val ch = createReformatChallenge(j.optString("newRole", ""), j.optString("newMode", ""), j.optString("newVisibility", ""))
+                        writeJson(out, 200, ch.toJson())
+                    } catch (e: IllegalArgumentException) {
+                        writeJson(out, 400, JSONObject().put("ok", false).put("error", e.message ?: "Invalid reformat request"))
+                    } catch (e: IllegalStateException) {
+                        writeJson(out, 409, JSONObject().put("ok", false).put("error", e.message ?: "Reformat unavailable"))
+                    }
+                }
+            }
+            req.pathname == "/api/container/reformat" && req.method == "POST" -> {
+                val j = runCatching { JSONObject(String(req.body, Charsets.UTF_8)) }.getOrNull()
+                if (j == null) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Invalid JSON body"))
+                } else if (j.optString("nodeAddress", "") != canonicalAddress) {
+                    writeJson(out, 404, JSONObject().put("ok", false).put("error", "Target container not hosted locally").put("scope", "target-only"))
+                } else {
+                    val (ok, msg) = reformatContainerRole(
+                        j.optString("newRole", ""),
+                        j.optString("newMode", ""),
+                        j.optString("newVisibility", ""),
+                        j.opt("confirmReformat") == true,
+                        j.optString("challengeId", ""),
+                        j.optJSONObject("challengeSignature"),
+                    )
+                    writeJson(out, if (ok) 200 else 403, JSONObject().put("ok", ok).put(if (ok) "message" else "error", msg).put("scope", "target-only"))
+                }
+            }
             req.pathname == "/api/container/delete-challenge" && req.method == "POST" -> {
                 val j = runCatching { JSONObject(String(req.body, Charsets.UTF_8)) }.getOrNull() ?: JSONObject()
                 val addr = j.optString("address", canonicalAddress).ifBlank { canonicalAddress }
@@ -943,10 +1068,18 @@ object InAppDnisDaemon {
             }
             req.pathname == "/api/private-view/challenge" && req.method == "POST" -> {
                 val j = runCatching { JSONObject(String(req.body, Charsets.UTF_8)) }.getOrNull()
-                val rawAddr = j?.optString("address", "")?.trim().orEmpty()
+                if (j == null) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Invalid JSON body"))
+                    return
+                }
+                val rawAddr = j.optString("address", "").trim()
                 val norm = DnisAddress.parse(rawAddr)?.canonical ?: rawAddr
                 if (norm.isEmpty() || !DnisAddress.sameCanonical(norm, canonicalAddress)) {
                     writeJson(out, 404, JSONObject().put("ok", false).put("error", "Target container not hosted locally").put("scope", "target-only"))
+                    return
+                }
+                if (!roleVerified || activeRoleRecord == null) {
+                    writeJson(out, 403, JSONObject().put("ok", false).put("error", "Container role not verified").put("scope", "target-only").put("canonicalAddress", canonicalAddress))
                     return
                 }
                 val ch = DnisGopherAndPrivate.createChallenge(canonicalAddress, roleRecordDigestHex)
@@ -968,6 +1101,10 @@ object InAppDnisDaemon {
                     writeJson(out, 400, JSONObject().put("ok", false).put("error", "Invalid JSON body"))
                     return
                 }
+                if (!roleVerified || activeRoleRecord == null) {
+                    writeJson(out, 403, JSONObject().put("ok", false).put("error", "Container role not verified").put("scope", "target-only").put("canonicalAddress", canonicalAddress))
+                    return
+                }
                 val (sess, reason) = DnisGopherAndPrivate.verifyAndCreateSession(
                     challengeId = j.optString("challengeId", ""),
                     nodeAddress = j.optString("nodeAddress", ""),
@@ -983,18 +1120,23 @@ object InAppDnisDaemon {
                     writeJson(out, 403, JSONObject().put("ok", false).put("error", reason).put("scope", "target-only"))
                     return
                 }
-                writeJson(
+                val sessBody = JSONObject()
+                    .put("ok", true)
+                    .put("sessionToken", sess.sessionToken)
+                    .put("nodeAddress", sess.nodeAddress)
+                    .put("expiresAt", sess.expiresAt)
+                    .put("viewerUrl", "/dnis-private/" + sess.nodeAddress + "/")
+                    .put("transport", "unavailable")
+                    .put("desktopAvailable", false)
+                    .put("desktopReason", "Android sandbox does not ship an X11/Xvfb VNC server; connect to a desktop container host or Termux X11 session for live framebuffer streaming.")
+                writeResponse(
                     out,
                     200,
-                    JSONObject()
-                        .put("ok", true)
-                        .put("sessionToken", sess.sessionToken)
-                        .put("nodeAddress", sess.nodeAddress)
-                        .put("expiresAt", sess.expiresAt)
-                        .put("viewerUrl", "/dnis-private/" + sess.nodeAddress + "/")
-                        .put("transport", "unavailable")
-                        .put("desktopAvailable", false)
-                        .put("desktopReason", "Android sandbox does not ship an X11/Xvfb VNC server; connect to a desktop container host or Termux X11 session for live framebuffer streaming."),
+                    "application/json; charset=utf-8",
+                    sessBody.toString().toByteArray(Charsets.UTF_8),
+                    extraHeaders = mapOf(
+                        "Set-Cookie" to ("elysium_private_session=" + sess.sessionToken + "; HttpOnly; SameSite=Strict; Path=/dnis-private/" + sess.nodeAddress + "/"),
+                    ),
                 )
             }
             req.pathname == "/api/gossip-ping" -> {
@@ -1082,7 +1224,16 @@ object InAppDnisDaemon {
                 val subPath = if (rest.contains("/")) "/" + rest.substringAfter("/") else "/"
                 val fullSub = if (req.query.isNotEmpty()) subPath + "?" + req.query else subPath
                 val ircSvc = services["irc"]
-                if (ircSvc != null && (id.equals(ircHostAddress, ignoreCase = true) || id.equals(canonicalAddress, ignoreCase = true))) {
+                if (ircSvc != null && (DnisAddress.sameCanonical(id, ircHostAddress) || DnisAddress.sameCanonical(id, canonicalAddress))) {
+                    if (isPrivateContainer() && !DnisGopherAndPrivate.validateSessionToken(DnisGopherAndPrivate.extractSessionToken(req.headers), canonicalAddress)) {
+                        val wantsJson = req.headers["accept"]?.contains("application/json", ignoreCase = true) == true
+                        if (wantsJson) {
+                            writeJson(out, 403, JSONObject().put("ok", false).put("error", "Private container").put("scope", "target-only").put("canonicalAddress", canonicalAddress), headOnly = headOnly)
+                        } else {
+                            writeResponse(out, 403, "text/html; charset=utf-8", DnisGopherAndPrivate.renderPrivateBlockedHtml(canonicalAddress).toByteArray(Charsets.UTF_8), headOnly = headOnly)
+                        }
+                        return
+                    }
                     proxyToIrc(req, ircSvc.endpoint + fullSub, out, socket)
                     return
                 }
@@ -1104,6 +1255,7 @@ object InAppDnisDaemon {
             req.pathname.startsWith("/dnis-private/") -> {
                 val rest = req.pathname.removePrefix("/dnis-private/")
                 val id = DnisAddress.normalizeCanonicalKey(URLDecoder.decode(rest.substringBefore("/"), "UTF-8"))
+                val subPath = if (rest.contains("/")) "/" + rest.substringAfter("/") else "/"
                 if (!DnisAddress.sameCanonical(id, canonicalAddress)) {
                     writeJson(out, 404, JSONObject().put("ok", false).put("error", "Private container not hosted locally").put("scope", "target-only"))
                     return
@@ -1116,6 +1268,26 @@ object InAppDnisDaemon {
                     } else {
                         writeResponse(out, 403, "text/html; charset=utf-8", DnisGopherAndPrivate.renderPrivateBlockedHtml(canonicalAddress).toByteArray(Charsets.UTF_8), headOnly = headOnly)
                     }
+                    return
+                }
+                if (subPath == "/stream" && (req.method == "GET" || headOnly)) {
+                    val sse = "data: " + JSONObject()
+                        .put("type", "status")
+                        .put("desktopAvailable", false)
+                        .put("transport", "unavailable")
+                        .put("reason", "Android sandbox does not ship an X11/Xvfb VNC server.")
+                        .put("at", System.currentTimeMillis())
+                        .toString() + "\n\n"
+                    writeResponse(out, 200, "text/event-stream; charset=utf-8", sse.toByteArray(Charsets.UTF_8), headOnly = headOnly)
+                    return
+                }
+                if (subPath == "/input" && req.method == "POST") {
+                    val ev = runCatching { JSONObject(String(req.body, Charsets.UTF_8)) }.getOrNull()
+                    if (ev == null) {
+                        writeJson(out, 400, JSONObject().put("ok", false).put("error", "Invalid input event JSON"))
+                        return
+                    }
+                    writeJson(out, 200, JSONObject().put("ok", true).put("accepted", false).put("transport", "unavailable"))
                     return
                 }
                 val html = DnisGopherAndPrivate.renderOwnerPrivateViewerHtml(
@@ -1469,6 +1641,11 @@ object InAppDnisDaemon {
                     val respHdrs = JSONObject()
                     val respBody: ByteArray
                     if (isLocalIrc) {
+                        if (isPrivateContainer()) {
+                            respStatus = 403
+                            respHdrs.put("content-type", "application/json; charset=utf-8")
+                            respBody = JSONObject().put("ok", false).put("error", "Private container").put("scope", "target-only").put("canonicalAddress", canonicalAddress).toString().toByteArray(Charsets.UTF_8)
+                        } else {
                         val ircSvc = services["irc"]
                         if (ircSvc == null) {
                             respStatus = 404
@@ -1485,6 +1662,7 @@ object InAppDnisDaemon {
                             respHdrs.put("content-type", c.contentType ?: "application/octet-stream")
                             respBody = (if (respStatus >= 400) c.errorStream else c.inputStream)?.readBytes() ?: ByteArray(0)
                             c.disconnect()
+                        }
                         }
                     } else if (isLocalGopher) {
                         if (isPrivateContainer()) {
@@ -1865,13 +2043,31 @@ object InAppDnisDaemon {
         }.getOrDefault(false)
     }
 
+    /** Verify local gopher content by checking the persisted role chain and signing and verifying the served bytes. */
+    @Synchronized
+    fun verifyLocalGopherContent(siteDir: File, node: String, path: String, body: ByteArray): Boolean {
+        if (!running.get() || !roleVerified || edPriv == null || mlDsaPriv == null) return false
+        if (node != canonicalAddress) return false
+        return runCatching {
+            val ownSite = dataDir?.let { File(it, "site") } ?: return false
+            if (siteDir.canonicalFile != ownSite.canonicalFile) return false
+            if (!GarlicPeerTransport.verifySiteIdentityBinding(node, edPubPem, mlDsaPubHex)) return false
+            val dir = dataDir ?: return false
+            val diskRole = JSONObject(File(dir, "container-role.json").readText(Charsets.UTF_8))
+            val diskChain = JSONArray(File(dir, "container-role-chain.json").readText(Charsets.UTF_8))
+            val chain = verifyLocalRoleChain(diskChain, diskRole, dir)
+            if (!chain.valid || chain.recordDigestHex != roleRecordDigestHex) return false
+            signAndVerifyLocalResponse(node, "GET", path, 200, body)
+        }.getOrDefault(false)
+    }
+
     private fun serveLocalGopher(out: OutputStream, subPath: String, query: String, headOnly: Boolean) {
         val sDir = siteDirectory() ?: File(System.getProperty("java.io.tmpdir"), "elysium-site").apply { mkdirs() }
         if (subPath == "/search" || subPath.startsWith("/search\t")) {
             val q = if (subPath.startsWith("/search\t")) subPath.substringAfter("\t") else (parseQueryParam(query, "q") ?: URLDecoder.decode(query, "UTF-8"))
             val agg = DnisGopherAndPrivate.aggregatedSearch(sDir, canonicalAddress, q, gopherRelayEnabled)
             val menu = agg.optString("gopherMenu", ".\r\n")
-            writeResponse(out, 200, "text/plain; charset=utf-8", menu.toByteArray(Charsets.UTF_8), extraHeaders = mapOf("X-Elysium-DNIS-Verified" to "true", "X-Elysium-DNIS-Node-Address" to canonicalAddress), headOnly = headOnly)
+            writeResponse(out, 200, "text/plain; charset=utf-8", menu.toByteArray(Charsets.UTF_8), extraHeaders = mapOf("X-Elysium-DNIS-Verified" to verifyLocalGopherContent(sDir, canonicalAddress, "/dnis-gopher/" + canonicalAddress + "/search", menu.toByteArray(Charsets.UTF_8)).toString(), "X-Elysium-DNIS-Node-Address" to canonicalAddress), headOnly = headOnly)
             return
         }
         if (!DnisGopherAndPrivate.isSafeSelector(subPath)) {
@@ -1888,11 +2084,11 @@ object InAppDnisDaemon {
         }
         if (file.isDirectory) {
             val menu = DnisGopherAndPrivate.formatRfc1436Menu(DnisGopherAndPrivate.listSiteEntries(sDir, canonicalAddress, subPath))
-            writeResponse(out, 200, "text/plain; charset=utf-8", menu.toByteArray(Charsets.UTF_8), extraHeaders = mapOf("X-Elysium-DNIS-Verified" to "true", "X-Elysium-DNIS-Node-Address" to canonicalAddress), headOnly = headOnly)
+            writeResponse(out, 200, "text/plain; charset=utf-8", menu.toByteArray(Charsets.UTF_8), extraHeaders = mapOf("X-Elysium-DNIS-Verified" to verifyLocalGopherContent(sDir, canonicalAddress, "/dnis-gopher/" + canonicalAddress + subPath, menu.toByteArray(Charsets.UTF_8)).toString(), "X-Elysium-DNIS-Node-Address" to canonicalAddress), headOnly = headOnly)
             return
         }
         val ct = if (file.extension.lowercase() in listOf("html", "htm")) "text/html; charset=utf-8" else "text/plain; charset=utf-8"
-        writeResponse(out, 200, ct, file.readBytes(), extraHeaders = mapOf("X-Elysium-DNIS-Verified" to "true", "X-Elysium-DNIS-Node-Address" to canonicalAddress), headOnly = headOnly)
+        writeResponse(out, 200, ct, file.readBytes(), extraHeaders = mapOf("X-Elysium-DNIS-Verified" to verifyLocalGopherContent(sDir, canonicalAddress, "/dnis-gopher/" + canonicalAddress + subPath, file.readBytes()).toString(), "X-Elysium-DNIS-Node-Address" to canonicalAddress), headOnly = headOnly)
     }
 
     private fun renderIrcWebUi(): String = """

@@ -12,6 +12,7 @@ import org.json.JSONObject
  * Fail-closed scope is strictly "target-only": failing node A NEVER alters node B.
  */
 object DnisNodeVerifier {
+    private val remoteIrcRoots = java.util.concurrent.ConcurrentHashMap<String, String>()
     private fun step(passed: Boolean, status: String, summary: String, evidence: JSONObject = JSONObject()): JSONObject =
         JSONObject()
             .put("passed", passed)
@@ -252,7 +253,54 @@ object DnisNodeVerifier {
                         }
                     }
                     val remoteRoleRec = fetchedRoleRec ?: embeddedRemoteRole
-                    val roleCheck = if (remoteRoleRec != null) {
+                    val roleCheck = if (remoteRoleRec != null && (remoteRoleRec.optString("role") == "irc-forum" || remoteRoleRec.optString("mode") == "irc-forum")) {
+                        runCatching {
+                            val cross = remoteRoleRec.optJSONObject("ircCrossSignature")
+                                ?: throw IllegalArgumentException("Missing ircCrossSignature for irc-forum role")
+                            val leaseHost = peer.nodeInfo.optString("ircNetworkId", "").removePrefix("elysium-irc://")
+                            val host = cross.optString("ircHostAddress", "")
+                            val expectedHost = if (leaseHost.isNotBlank()) {
+                                DnisAddress.parse(leaseHost)?.canonical
+                                    ?: throw IllegalArgumentException("Invalid IRC host in signed peer lease")
+                            } else {
+                                // Without a lease-advertised IRC host, only the node address or the IRC host
+                                // derived from the authenticated peer key is acceptable.
+                                val label = host.substringBeforeLast('.', "")
+                                val enc = DnisCrypto.ed25519PublicFromPem(peer.classicalPubPem).encoded
+                                val derived = label + "." + InAppDnisDaemon.deriveUnifiedIrcNodeId(enc.copyOfRange(enc.size - 32, enc.size), label)
+                                if (host == derived) derived else peer.distributedId
+                            }
+                            val candidate = cross.optString("ircRootClassicalPublicKeyPem", "")
+                            val binding = remoteRoleRec.optJSONObject("ircRootBindingSignature")
+                            if (remoteRoleRec.has("ircRootBindingSignature")) {
+                                if (binding == null || !InAppDnisDaemon.verifyExternalHybridMlDsa65(
+                                        ContainerRole.ircBindingTranscript(remoteRoleRec), binding, peer.classicalPubPem, peer.pqcPubHex)) {
+                                    throw IllegalArgumentException("Remote node did not authorize this IRC root key and host")
+                                }
+                            } else {
+                                // Backends without an explicit binding must commit to the exact role record
+                                // through their verified, role-bound ZK-TLS certificate.
+                                val digest = ContainerRole.computeRecordDigestHex(remoteRoleRec)
+                                if (fetchedCert.roleRecordDigestHex.isNullOrBlank() ||
+                                    !fetchedCert.roleRecordDigestHex.equals(digest, ignoreCase = true) ||
+                                    !certVer.checks.hybridBindingValid || certVer.lockState == "red") {
+                                    throw IllegalArgumentException("Remote IRC root key is not bound by a verified node certificate")
+                                }
+                            }
+                            val pinned = remoteIrcRoots[peer.distributedId] ?: candidate
+                            val checked = ContainerRole.verifyRecord(
+                                remoteRoleRec, canonical, peer.classicalPubPem, peer.pqcPubHex,
+                                pinned, expectedHost,
+                            )
+                            if (checked.valid) {
+                                val existing = remoteIrcRoots.putIfAbsent(peer.distributedId, ContainerRole.normalizePem(candidate))
+                                if (existing != null && existing != ContainerRole.normalizePem(candidate)) {
+                                    throw IllegalArgumentException("Remote IRC root key changed")
+                                }
+                            }
+                            checked
+                        }.getOrElse { ContainerRole.ValidationResult(false, it.message ?: "Remote IRC verification failed") }
+                    } else if (remoteRoleRec != null) {
                         ContainerRole.verifyRecord(remoteRoleRec, canonical, peer.classicalPubPem, peer.pqcPubHex)
                     } else null
                     val digestMatchesCert = roleCheck != null && roleCheck.valid &&

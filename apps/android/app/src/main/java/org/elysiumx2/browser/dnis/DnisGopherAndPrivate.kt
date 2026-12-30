@@ -3,6 +3,7 @@ package org.elysiumx2.browser.dnis
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.UUID
@@ -87,14 +88,14 @@ object DnisGopherAndPrivate {
         val targetCanon = runCatching { targetDir.canonicalPath }.getOrNull() ?: return emptyList()
         if (!isContainedIn(canonicalSite, targetCanon)) return emptyList()
         val entries = ArrayList<GopherEntry>()
-        entries.add(GopherEntry("7", "Search this DNIS node & garlic peers", "/search", canonicalAddress, "local", true))
+        entries.add(GopherEntry("7", "Search this DNIS node & garlic peers", "/search", canonicalAddress, "local", false))
         val children = targetDir.listFiles()?.sortedBy { it.name.lowercase() } ?: emptyList()
         for (f in children) {
             if (f.name.startsWith(".")) continue
             val cp = runCatching { f.canonicalPath }.getOrNull() ?: continue
             if (!isContainedIn(canonicalSite, cp)) continue
             val rel = cp.removePrefix(canonicalSite).replace(File.separatorChar, '/').let { if (it.startsWith("/")) it else "/" + it }
-            entries.add(GopherEntry(itemTypeForFile(f), f.name, rel, canonicalAddress, "local", true))
+            entries.add(GopherEntry(itemTypeForFile(f), f.name, rel, canonicalAddress, "local", false))
         }
         return entries
     }
@@ -129,7 +130,7 @@ object DnisGopherAndPrivate {
                         false
                     }
                     if (nameMatch || textMatch) {
-                        results.add(GopherEntry(itemTypeForFile(f), f.name + " (" + canonicalAddress + ")", rel, canonicalAddress, "local", true))
+                        results.add(GopherEntry(itemTypeForFile(f), f.name + " (" + canonicalAddress + ")", rel, canonicalAddress, "local", false))
                     }
                 }
             }
@@ -189,7 +190,14 @@ object DnisGopherAndPrivate {
             if (seen.add(key)) allEntries.add(e)
         }
 
-        for (e in searchLocalSite(siteDir, localNode, query)) addUnique(e)
+        val localEntries = searchLocalSite(siteDir, localNode, query)
+        val localVerified = localEntries.isNotEmpty() && InAppDnisDaemon.verifyLocalGopherContent(
+            siteDir,
+            localNode,
+            "/search?" + URLEncoder.encode(query, "UTF-8"),
+            formatRfc1436Menu(localEntries).toByteArray(Charsets.UTF_8),
+        )
+        for (e in localEntries) addUnique(e.copy(verified = localVerified))
 
         val peerResultsArr = JSONArray()
         if (relayEnabled) {
@@ -305,9 +313,16 @@ object DnisGopherAndPrivate {
         sessions.clear()
     }
 
+    private const val MAX_CHALLENGES = 256
+    private const val MAX_SESSIONS = 64
+
     fun createChallenge(nodeAddress: String, roleRecordDigestHex: String, nowMs: Long = System.currentTimeMillis()): PrivateChallenge {
-        // Prune expired challenges
+        // Prune expired challenges and cap map size against flood DoS
         challenges.entries.removeIf { it.value.expiresAt < nowMs }
+        while (challenges.size >= MAX_CHALLENGES) {
+            val oldest = challenges.entries.minByOrNull { it.value.expiresAt }?.key ?: break
+            challenges.remove(oldest)
+        }
         val ch = PrivateChallenge(
             challengeId = UUID.randomUUID().toString(),
             nonceHex = DnisCrypto.hex(DnisCrypto.randomBytes(32)),
@@ -351,7 +366,9 @@ object DnisGopherAndPrivate {
             return null to "Owner public keys do not match container owner identity"
         }
         if (signature == null) return null to "Missing hybrid signature"
-        if (zkLivenessToken.isBlank() || (expectedZkLivenessProofHash.isNotBlank() && zkLivenessToken != expectedZkLivenessProofHash)) {
+        if (zkLivenessToken.isBlank() || expectedZkLivenessProofHash.isBlank() ||
+            !MessageDigest.isEqual(zkLivenessToken.toByteArray(Charsets.UTF_8), expectedZkLivenessProofHash.toByteArray(Charsets.UTF_8))
+        ) {
             return null to "Invalid or missing ZK liveness token"
         }
         val ts = privateViewAuthTranscript(ch.nodeAddress, ch.challengeId, ch.nonceHex, ch.roleRecordDigestHex)
@@ -359,6 +376,10 @@ object DnisGopherAndPrivate {
         if (!sigOk) return null to "Hybrid Ed25519+ML-DSA-65 owner auth signature failed"
 
         sessions.entries.removeIf { it.value.expiresAt < nowMs }
+        while (sessions.size >= MAX_SESSIONS) {
+            val oldest = sessions.entries.minByOrNull { it.value.expiresAt }?.key ?: break
+            sessions.remove(oldest)
+        }
         val sess = PrivateSession(
             sessionToken = DnisCrypto.hex(DnisCrypto.randomBytes(32)),
             nodeAddress = ch.nodeAddress,
@@ -375,7 +396,8 @@ object DnisGopherAndPrivate {
             sessions.remove(token)
             return false
         }
-        return DnisAddress.sameCanonical(s.nodeAddress, nodeAddress)
+        if (!DnisAddress.sameCanonical(s.nodeAddress, nodeAddress)) return false
+        return MessageDigest.isEqual(s.sessionToken.toByteArray(Charsets.UTF_8), token.toByteArray(Charsets.UTF_8))
     }
 
     fun extractSessionToken(headers: Map<String, String>): String? {

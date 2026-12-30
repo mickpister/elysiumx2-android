@@ -214,7 +214,7 @@ input,select{padding:8px 10px;border-radius:8px;border:1px solid @@BORDER@@;back
                 sb.append("<div class='card' id='reformat-confirm-card' style='border:2px solid #C62828'><h3 class='err'>Confirm Container Role Reformat</h3>")
                 sb.append("<p>Reformatting will issue a new signed role record at sequence+1 for <strong>" + escape(rt.selectedContainerRole + "/" + rt.selectedContainerMode + " (" + rt.selectedVisibility + ")") + "</strong>. Export your keys first to keep a backup.</p>")
                 sb.append("<p>" + exportButtons(actionToken) + "</p>")
-                sb.append("<p><a class='btn' href='" + act(actionToken, "action=reformat-role&amp;confirm=1") + "'>Confirm Reformat &amp; Sign (Root Challenge)</a>")
+                sb.append("<p><a class='btn' href='" + act(actionToken, "action=reformat-role&amp;confirm=1&amp;challenge=" + DnisRuntime.enc(rt.pendingReformatChallengeId ?: "")) + "'>Confirm Reformat &amp; Sign (Root Challenge)</a>")
                 sb.append("<a class='btn off' href='" + act(actionToken, "action=cancel-reformat") + "'>Cancel</a></p></div>")
             }
         }

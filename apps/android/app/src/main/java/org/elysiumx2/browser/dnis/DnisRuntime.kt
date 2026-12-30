@@ -66,6 +66,7 @@ object DnisRuntime {
     @Volatile var selectedVisibility: String = "public"          // "public" | "private"
     @Volatile var roleActionNote: String? = null
     @Volatile var pendingReformatConfirm: Boolean = false
+    @Volatile var pendingReformatChallengeId: String? = null
     @Volatile var persistentRootDir: java.io.File? = null
     @Volatile var pendingDeleteContainerLabel: String? = null
     private val lastVerifyNode = java.util.concurrent.ConcurrentHashMap<String, org.json.JSONObject>()
@@ -544,21 +545,44 @@ object DnisRuntime {
                 }
                 "reformat-role" -> {
                     val confirm = p["confirm"] == "1"
+                    val vis = if (selectedContainerMode == "private-desktop") "private" else selectedVisibility
                     if (!confirm) {
-                        pendingReformatConfirm = true
-                        roleActionNote = "Please export your keys first, then confirm reformatting below."
+                        InAppDnisDaemon.cancelReformatChallenge(pendingReformatChallengeId)
+                        pendingReformatChallengeId = null
+                        try {
+                            val ch = InAppDnisDaemon.createReformatChallenge(selectedContainerRole, selectedContainerMode, vis)
+                            pendingReformatChallengeId = ch.challengeId
+                            pendingReformatConfirm = true
+                            roleActionNote = "Please export your keys first, then confirm reformatting below."
+                        } catch (e: Exception) {
+                            pendingReformatConfirm = false
+                            lastError = e.message ?: "Could not start reformatting"
+                        }
                     } else {
+                        val expectedId = pendingReformatChallengeId
+                        val suppliedId = p["challenge"]
                         pendingReformatConfirm = false
-                        val (ok, msg) = InAppDnisDaemon.reformatContainerRole(
-                            selectedContainerRole,
-                            selectedContainerMode,
-                            if (selectedContainerMode == "private-desktop") "private" else selectedVisibility,
-                            true,
-                        )
-                        if (ok) roleActionNote = msg else lastError = msg
+                        pendingReformatChallengeId = null
+                        if (expectedId.isNullOrBlank() || suppliedId != expectedId) {
+                            InAppDnisDaemon.cancelReformatChallenge(expectedId)
+                            lastError = "Reformat confirmation is missing or does not match. Start again."
+                        } else {
+                            val sig = InAppDnisDaemon.signReformatChallengeAsOwner(expectedId)
+                            val (ok, msg) = InAppDnisDaemon.reformatContainerRole(
+                                selectedContainerRole,
+                                selectedContainerMode,
+                                vis,
+                                true,
+                                expectedId,
+                                sig,
+                            )
+                            if (ok) roleActionNote = msg else lastError = msg
+                        }
                     }
                 }
                 "cancel-reformat" -> {
+                    InAppDnisDaemon.cancelReformatChallenge(pendingReformatChallengeId)
+                    pendingReformatChallengeId = null
                     pendingReformatConfirm = false
                     roleActionNote = "Reformat cancelled."
                 }

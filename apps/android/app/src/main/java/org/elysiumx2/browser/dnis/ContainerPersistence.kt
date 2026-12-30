@@ -231,7 +231,7 @@ object ContainerPersistence {
         }
         val idFile = File(cDir, "node-identity.json")
         if (idFile.exists()) {
-            val ij = runCatching { JSONObject(idFile.readText(Charsets.UTF_8)) }.getOrNull()
+            val ij = runCatching { NodeIdentityKeystore.loadIdentityJson(idFile) }.getOrNull()
             val ed = ij?.optString("ed25519PublicKeyPem", "")?.takeIf { it.isNotBlank() }
             val ml = ij?.optString("mlDsa65PublicKeyHex", "")?.takeIf { it.isNotBlank() }
             if (ed != null && ml != null) return ed to ml
@@ -403,7 +403,17 @@ object ContainerPersistence {
                 val cf = File(cDir, "container-role-chain.json")
                 val rj = runCatching { JSONObject(rf.readText(Charsets.UTF_8)) }.getOrNull()
                 val cj = runCatching { JSONArray(cf.readText(Charsets.UTF_8)) }.getOrNull()
-                ContainerRole.verifyChain(cj, rj, c.nodeAddress).valid
+                runCatching {
+                    val identity = NodeIdentityKeystore.loadIdentityJson(File(cDir, "node-identity.json"))
+                    val ed = identity?.optString("ed25519PublicKeyPem", "").orEmpty()
+                    val ml = identity?.optString("mlDsa65PublicKeyHex", "").orEmpty()
+                    if (ed.isBlank() || ml.isBlank() || !GarlicPeerTransport.verifySiteIdentityBinding(c.nodeAddress, ed, ml)) {
+                        false
+                    } else {
+                        val irc = ContainerRole.loadIrcRoot(cDir, c.nodeAddress)
+                        ContainerRole.verifyChain(cj, rj, c.nodeAddress, ed, ml, irc?.publicPem ?: "", irc?.ircHostAddress ?: "").valid
+                    }
+                }.getOrDefault(false)
             }
             val st = ContainerRuntimeStatus(
                 label = c.label,

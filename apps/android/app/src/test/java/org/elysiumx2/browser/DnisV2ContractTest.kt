@@ -181,7 +181,11 @@ class DnisV2ContractTest {
         assertFalse(unconfOk)
 
         // Confirmed reformat succeeds, writes key backup, advances to sequence 2
-        val (reOk, _) = InAppDnisDaemon.reformatContainerRole("linux-kernel", "private-desktop", "private", true)
+        val (reOk, _) = run {
+                val ch = InAppDnisDaemon.createReformatChallenge("linux-kernel", "private-desktop", "private")
+                val sig = InAppDnisDaemon.signReformatChallengeAsOwner(ch.challengeId)
+                InAppDnisDaemon.reformatContainerRole("linux-kernel", "private-desktop", "private", true, ch.challengeId, sig)
+            }
         assertTrue(reOk)
         assertTrue(File(dir, "keys/reformat-backup-seq1.json").exists())
         assertEquals("private-desktop", InAppDnisDaemon.containerMode)
@@ -273,7 +277,11 @@ class DnisV2ContractTest {
         assertFalse(sj.getJSONArray("peerResults").getJSONObject(0).getBoolean("ok"))
 
         // 5. Private container enforcement + real owner challenge->signature->session handshake
-        assertTrue(InAppDnisDaemon.reformatContainerRole("linux-kernel", "private-desktop", "private", true).first)
+        assertTrue(run {
+                val ch = InAppDnisDaemon.createReformatChallenge("linux-kernel", "private-desktop", "private")
+                val sig = InAppDnisDaemon.signReformatChallengeAsOwner(ch.challengeId)
+                InAppDnisDaemon.reformatContainerRole("linux-kernel", "private-desktop", "private", true, ch.challengeId, sig)
+            }.first)
         val (privDenied, privDeniedBody) = http("GET", "$gwBase/dnis/$own/", headers = mapOf("Accept" to "application/json"))
         assertEquals(403, privDenied)
         assertTrue(privDeniedBody.contains("Private container"))
