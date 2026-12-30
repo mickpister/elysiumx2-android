@@ -166,6 +166,7 @@ object InAppDnisDaemon {
         peerSocket = null
         ircSocket = null
         resetVolatileIrcSession()
+        GarlicPeerTransport.clearPeers()
     }
 
     private fun initIdentity(storageDir: File) {
@@ -180,28 +181,15 @@ object InAppDnisDaemon {
         mlDsaPriv = kp.private as MLDSAPrivateKeyParameters
         mlDsaPubHex = ML_DSA_65_SPKI_PREFIX_HEX + DnisCrypto.hex(mlDsaPub!!.encoded)
 
-        val idFile = File(storageDir, "node-address.json")
-        if (idFile.exists()) {
-            runCatching {
-                val j = JSONObject(idFile.readText(Charsets.UTF_8))
-                val ca = j.optString("canonicalAddress", "")
-                val ia = j.optString("ircHostAddress", "")
-                if (ca.contains(".") && ia.contains(".")) {
-                    canonicalAddress = ca
-                    ircHostAddress = ia
-                    ircNetworkId = "elysium-irc://" + ia
-                    registrationTokenFingerprint = DnisCrypto.hex(DnisCrypto.domainHash("ElysiumX2/RegToken/v1", ca, mlDsaPubHex)).take(32)
-                    return
-                }
-            }
-        }
-        val nodeId = DnisCrypto.base58Encode(DnisCrypto.domainHash("ElysiumX2/NodeId/v1", edPubPem, mlDsaPubHex)).take(14)
+        val nodeId = GarlicPeerTransport.deriveSiteNodeId(edPubPem, mlDsaPubHex)
         val ircId = DnisCrypto.base58Encode(DnisCrypto.domainHash("ElysiumX2/IrcHostId/v1", edPubPem, mlDsaPubHex)).take(14)
         val label = DnisRuntime.onboarding?.distributedId?.substringBefore(".")?.takeIf { it.isNotBlank() } ?: "mobile"
         canonicalAddress = label + "." + nodeId
         ircHostAddress = IrcWizard.sanitizeLabel(DnisRuntime.ircLabel) + "." + ircId
         ircNetworkId = "elysium-irc://" + ircHostAddress
         registrationTokenFingerprint = DnisCrypto.hex(DnisCrypto.domainHash("ElysiumX2/RegToken/v1", canonicalAddress, mlDsaPubHex)).take(32)
+        GarlicPeerTransport.initLocalHop(nodeId)
+        val idFile = File(storageDir, "node-address.json")
         runCatching {
             idFile.writeText(
                 JSONObject()
@@ -570,36 +558,82 @@ object InAppDnisDaemon {
                 services[svc] = ServiceEntry(svc, ep, proto, System.currentTimeMillis())
                 writeJson(out, 200, JSONObject().put("ok", true).put("service", svc).put("endpoint", ep))
             }
+            req.pathname == "/api/peers" && req.method == "POST" -> {
+                val j = runCatching { JSONObject(String(req.body, Charsets.UTF_8)) }.getOrNull()
+                val ep = j?.optString("endpoint", "")?.trim().orEmpty()
+                if (ep.isEmpty()) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Peer endpoint required"))
+                    return
+                }
+                val synced = syncPeer(ep)
+                writeJson(
+                    out,
+                    if (synced) 200 else 502,
+                    JSONObject()
+                        .put("ok", synced)
+                        .put("endpoint", ep)
+                        .put("knownPeers", JSONArray(GarlicPeerTransport.knownPeersByAddress.keys.toList())),
+                )
+            }
             req.pathname.startsWith("/dnis-irc/") -> {
                 val rest = req.pathname.removePrefix("/dnis-irc/")
                 val id = URLDecoder.decode(rest.substringBefore("/"), "UTF-8")
                 val subPath = if (rest.contains("/")) "/" + rest.substringAfter("/") else "/"
                 val fullSub = if (req.query.isNotEmpty()) subPath + "?" + req.query else subPath
                 val ircSvc = services["irc"]
-                if (ircSvc == null || (!id.equals(ircHostAddress, ignoreCase = true) && !id.equals(canonicalAddress, ignoreCase = true))) {
-                    writeJson(out, 404, JSONObject().put("ok", false).put("error", "Unknown IRC node address: " + id + " (fail-closed per target)"))
+                if (ircSvc != null && (id.equals(ircHostAddress, ignoreCase = true) || id.equals(canonicalAddress, ignoreCase = true))) {
+                    proxyToIrc(req, ircSvc.endpoint + fullSub, out, socket)
                     return
                 }
-                proxyToIrc(req, ircSvc.endpoint + fullSub, out, socket)
+                val remote = GarlicPeerTransport.fetchRemoteGarlic(id, req.method, fullSub, req.headers, req.body, service = "irc")
+                val ct = remote.headers["content-type"] ?: "application/octet-stream"
+                writeResponse(
+                    out,
+                    remote.statusCode,
+                    ct,
+                    remote.body,
+                    extraHeaders = mapOf(
+                        "X-Elysium-DNIS-Verified" to remote.verified.toString(),
+                        "X-Elysium-DNIS-Node-Address" to id,
+                        "X-Elysium-DNIS-Garlic-Hops" to remote.relayedHops.toString(),
+                    ),
+                    headOnly = headOnly,
+                )
             }
             req.pathname.startsWith("/dnis/") -> {
                 val rest = req.pathname.removePrefix("/dnis/")
                 val id = URLDecoder.decode(rest.substringBefore("/"), "UTF-8")
-                if (!id.equals(canonicalAddress, ignoreCase = true) && DnisRuntime.onboarding?.distributedId?.equals(id, ignoreCase = true) != true) {
-                    writeJson(out, 404, JSONObject().put("ok", false).put("error", "Node address " + id + " not reachable (fail-closed for this node address only)"))
+                val subPath = if (rest.contains("/")) "/" + rest.substringAfter("/") else "/"
+                val fullSub = if (req.query.isNotEmpty()) subPath + "?" + req.query else subPath
+                if (id.equals(canonicalAddress, ignoreCase = true) || DnisRuntime.onboarding?.distributedId?.equals(id, ignoreCase = true) == true) {
+                    val html = renderLocalSiteHtml(id)
+                    writeResponse(
+                        out,
+                        200,
+                        "text/html; charset=utf-8",
+                        html.toByteArray(Charsets.UTF_8),
+                        extraHeaders = mapOf(
+                            "X-Elysium-DNIS-Verified" to "true",
+                            "X-Elysium-DNIS-View-Only" to "true",
+                            "X-Elysium-DNIS-Node-Address" to id,
+                            "X-Elysium-DNIS-Handshake" to "ml-kem-768+x25519+ml-dsa-65",
+                        ),
+                        headOnly = headOnly,
+                    )
                     return
                 }
-                val html = "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>ElysiumX² DNIS · " + id + "</title><style>body{font-family:system-ui,sans-serif;background:#101318;color:#E8EAED;margin:0;padding:24px;max-width:720px}code{background:#1B2028;padding:2px 6px;border-radius:4px}</style></head><body><h1>It works! — ElysiumX² DNIS Node</h1><p>Live default view-only network page served by the in-app Android DNIS daemon on <code>127.0.0.1:" + boundGatewayPort + "</code>.</p><p>Node address: <code>dnis://" + id + "</code></p><p>ZK Liveness Epoch: <code>" + zkLivenessEpoch + "</code> · Discoverable: <code>" + zkDiscoverable + "</code></p></body></html>"
+                val remote = GarlicPeerTransport.fetchRemoteGarlic(id, req.method, fullSub, req.headers, req.body, service = "site")
+                val ct = remote.headers["content-type"] ?: "application/json; charset=utf-8"
                 writeResponse(
                     out,
-                    200,
-                    "text/html; charset=utf-8",
-                    html.toByteArray(Charsets.UTF_8),
+                    remote.statusCode,
+                    ct,
+                    remote.body,
                     extraHeaders = mapOf(
-                        "X-Elysium-DNIS-Verified" to "true",
-                        "X-Elysium-DNIS-View-Only" to "true",
+                        "X-Elysium-DNIS-Verified" to remote.verified.toString(),
                         "X-Elysium-DNIS-Node-Address" to id,
-                        "X-Elysium-DNIS-Handshake" to "ml-kem-768+x25519+ml-dsa-65",
+                        "X-Elysium-DNIS-Handshake" to GarlicPeerTransport.HYBRID_HANDSHAKE_MODE,
+                        "X-Elysium-DNIS-Garlic-Hops" to remote.relayedHops.toString(),
                     ),
                     headOnly = headOnly,
                 )
@@ -657,10 +691,158 @@ object InAppDnisDaemon {
         }
     }
 
+    private fun renderLocalSiteHtml(id: String): String {
+        return "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>ElysiumX² DNIS · " + id + "</title><style>body{font-family:system-ui,sans-serif;background:#101318;color:#E8EAED;margin:0;padding:24px;max-width:720px}code{background:#1B2028;padding:2px 6px;border-radius:4px}</style></head><body><h1>It works! — ElysiumX² DNIS Node</h1><p>Live default view-only network page served by the in-app Android DNIS daemon on <code>127.0.0.1:" + boundGatewayPort + "</code>.</p><p>Node address: <code>dnis://" + id + "</code></p><p>ZK Liveness Epoch: <code>" + zkLivenessEpoch + "</code> · Discoverable: <code>" + zkDiscoverable + "</code></p></body></html>"
+    }
+
+    fun advertisedPeerEndpoint(): String = "http://127.0.0.1:" + boundPeerPort
+
+    fun buildSignedLeaseRecord(): JSONObject {
+        return GarlicPeerTransport.buildSignedLeaseRecord(
+            distributedId = canonicalAddress,
+            edPubPem = edPubPem,
+            edPriv = edPriv!!,
+            pqcPubHex = mlDsaPubHex,
+            advertisedEndpoint = advertisedPeerEndpoint(),
+            zkDiscoverable = zkDiscoverable,
+            regTokenFp = registrationTokenFingerprint,
+            ircHostAddress = ircHostAddress,
+            signFn = { msg -> signHybridMlDsa65(msg) },
+        )
+    }
+
+    fun syncPeer(endpoint: String): Boolean {
+        val selfDir = GarlicPeerTransport.buildPeerDirectory(buildSignedLeaseRecord(), advertisedPeerEndpoint())
+        return GarlicPeerTransport.syncWithPeer(endpoint, selfDir, canonicalAddress) { distId, _ ->
+            ipReplacementTable[distId] = syntheticIpFor(distId)
+        }
+    }
+
     private fun handlePeerConnection(socket: Socket) {
         val req = readHttpRequest(socket.getInputStream()) ?: return
         val out = socket.getOutputStream()
         when (req.pathname) {
+            "/dnis-peer/gossip" -> {
+                if (req.method != "POST") {
+                    writeJson(out, 405, JSONObject().put("ok", false).put("error", "POST required"))
+                    return
+                }
+                runCatching {
+                    val incoming = JSONObject(String(req.body, Charsets.UTF_8))
+                    GarlicPeerTransport.mergePeerDirectory(incoming, canonicalAddress) { distId, _ ->
+                        ipReplacementTable[distId] = syntheticIpFor(distId)
+                    }
+                }
+                val selfRec = if (zkDiscoverable || req.query.contains("invite=")) buildSignedLeaseRecord() else null
+                val dir = GarlicPeerTransport.buildPeerDirectory(selfRec, advertisedPeerEndpoint())
+                writeJson(out, 200, dir)
+            }
+            "/dnis-peer/ping" -> {
+                val ping = runCatching { JSONObject(String(req.body, Charsets.UTF_8)) }.getOrNull() ?: JSONObject()
+                val nonce = ping.optString("nonce", "")
+                if (nonce.isEmpty()) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Ping nonce required"))
+                    return
+                }
+                writeJson(out, 200, JSONObject().put("ok", true).put("nonce", nonce).put("record", buildSignedLeaseRecord()).put("advertisedEndpoint", advertisedPeerEndpoint()))
+            }
+            "/dnis-peer/garlic" -> {
+                if (req.method != "POST") {
+                    writeJson(out, 405, JSONObject().put("ok", false).put("error", "POST required"))
+                    return
+                }
+                val hop = GarlicPeerTransport.localHop
+                if (hop == null) {
+                    writeJson(out, 503, JSONObject().put("ok", false).put("error", "Local garlic hop not initialized"))
+                    return
+                }
+                try {
+                    val env = JSONObject(String(req.body, Charsets.UTF_8))
+                    val reqClove = GarlicPeerTransport.decryptGarlicEnvelope(env, hop.x25519PrivRaw, hop.mlKemPriv, "dnis-http-request")
+                    val reqId = reqClove.getString("requestId")
+                    val target = reqClove.getString("targetAddress")
+                    val method = reqClove.optString("method", "GET").uppercase()
+                    val path = reqClove.optString("path", "/")
+                    val service = reqClove.optString("service", "site")
+                    val replyPubPem = reqClove.getString("replyPublicKeyPem")
+                    val replyMlKemHex = reqClove.getString("replyMlKemPublicKeyHex")
+                    val reqHdrs = LinkedHashMap<String, String>()
+                    reqClove.optJSONObject("headers")?.let { h -> for (k in h.keys()) reqHdrs[k] = h.optString(k, "") }
+                    val reqBody = Base64.getDecoder().decode(reqClove.optString("bodyBase64", ""))
+
+                    val isLocalSite = target.equals(canonicalAddress, ignoreCase = true) || DnisRuntime.onboarding?.distributedId?.equals(target, ignoreCase = true) == true
+                    val isLocalIrc = service == "irc" && (target.equals(ircHostAddress, ignoreCase = true) || target.equals(canonicalAddress, ignoreCase = true))
+
+                    if (!isLocalSite && !isLocalIrc) {
+                        // Multi-hop WAN garlic relay to verified peer
+                        val prevHops = reqHdrs["x-dnis-relay-hops"]?.toIntOrNull() ?: 0
+                        val relayed = GarlicPeerTransport.fetchRemoteGarlic(target, method, path, reqHdrs, reqBody, service = service, relayDepth = prevHops + 1)
+                        val respHdrs = JSONObject()
+                        for ((k, v) in relayed.headers) respHdrs.put(k, v)
+                        respHdrs.put("x-elysium-dnis-relayed", "true")
+                        val unsignedResp = JSONObject()
+                            .put("requestId", reqId)
+                            .put("distributedId", target)
+                            .put("method", method)
+                            .put("path", path)
+                            .put("statusCode", relayed.statusCode)
+                            .put("headers", respHdrs)
+                            .put("bodyBase64", Base64.getEncoder().encodeToString(relayed.body))
+                            .put("timestamp", System.currentTimeMillis())
+                            .put("classicalPublicKeyPem", edPubPem)
+                            .put("pqcPublicKeyHex", mlDsaPubHex)
+                        val sig = signHybridMlDsa65(GarlicPeerTransport.canonicalResponseTranscript(unsignedResp))
+                        unsignedResp.put("signature", sig)
+                        val encResp = GarlicPeerTransport.encryptGarlicEnvelope(unsignedResp.toString(), replyPubPem, replyMlKemHex, hop.hopId, "dnis-http-response:" + reqId)
+                        writeJson(out, 200, encResp)
+                        return
+                    }
+
+                    val respStatus: Int
+                    val respHdrs = JSONObject()
+                    val respBody: ByteArray
+                    if (isLocalIrc) {
+                        val ircSvc = services["irc"]
+                        if (ircSvc == null) {
+                            respStatus = 404
+                            respHdrs.put("content-type", "application/json; charset=utf-8")
+                            respBody = JSONObject().put("ok", false).put("error", "No local IRC container registered").toString().toByteArray(Charsets.UTF_8)
+                        } else {
+                            val c = (URL(ircSvc.endpoint + path).openConnection() as HttpURLConnection).apply {
+                                requestMethod = method; connectTimeout = 3000; readTimeout = 8000
+                            }
+                            if (reqBody.isNotEmpty() && (method == "POST" || method == "PUT")) {
+                                c.doOutput = true; c.outputStream.use { it.write(reqBody) }
+                            }
+                            respStatus = c.responseCode
+                            respHdrs.put("content-type", c.contentType ?: "application/octet-stream")
+                            respBody = (if (respStatus >= 400) c.errorStream else c.inputStream)?.readBytes() ?: ByteArray(0)
+                            c.disconnect()
+                        }
+                    } else {
+                        respStatus = 200
+                        respHdrs.put("content-type", "text/html; charset=utf-8")
+                        respBody = renderLocalSiteHtml(canonicalAddress).toByteArray(Charsets.UTF_8)
+                    }
+                    val unsignedResp = JSONObject()
+                        .put("requestId", reqId)
+                        .put("distributedId", if (isLocalIrc) target else canonicalAddress)
+                        .put("method", method)
+                        .put("path", path)
+                        .put("statusCode", respStatus)
+                        .put("headers", respHdrs)
+                        .put("bodyBase64", Base64.getEncoder().encodeToString(respBody))
+                        .put("timestamp", System.currentTimeMillis())
+                        .put("classicalPublicKeyPem", edPubPem)
+                        .put("pqcPublicKeyHex", mlDsaPubHex)
+                    val sig = signHybridMlDsa65(GarlicPeerTransport.canonicalResponseTranscript(unsignedResp))
+                    unsignedResp.put("signature", sig)
+                    val encResp = GarlicPeerTransport.encryptGarlicEnvelope(unsignedResp.toString(), replyPubPem, replyMlKemHex, hop.hopId, "dnis-http-response:" + reqId)
+                    writeJson(out, 200, encResp)
+                } catch (e: Exception) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", e.message ?: "Garlic decrypt failed"))
+                }
+            }
             "/health", "/gossip" -> writeJson(out, 200, JSONObject().put("ok", true).put("service", "dnis-peer").put("peerCard", buildSignedPeerCard()))
             else -> writeJson(out, 404, JSONObject().put("ok", false).put("error", "Use /health or /gossip"))
         }
